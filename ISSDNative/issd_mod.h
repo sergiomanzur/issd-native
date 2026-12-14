@@ -61,6 +61,13 @@ typedef struct {
     IssdPlayerAttributes attributes;
 } IssdModPlayer;
 
+enum {
+    ISSD_SHIRT_PATTERN_KEEP = 0,   /* not given: the team's own design */
+    ISSD_SHIRT_PATTERN_NONE,       /* no detail laid over the shirt */
+    ISSD_SHIRT_PATTERN_STRIPES,    /* the vertical stripes `stripes` uses */
+    ISSD_SHIRT_PATTERN_LIKE_TEAM   /* the design another team wears */
+};
+
 typedef struct {
     uint8_t  team_id;
     /* True when this is a team to be added rather than one to replace.
@@ -109,8 +116,28 @@ typedef struct {
     uint32_t shirt_rgb;
     uint32_t shorts_rgb;
     uint32_t socks_rgb;
+    /* The change (away) strip. The cartridge keeps a second palette per team
+     * for it, and a pack that gives any of these paints that record instead
+     * of pointing the change strip at the home one. A part left out wears
+     * the home colour. Same encoding as the home colours; 0 means not given.
+     * The stripes flag is per team, so it applies to both strips. */
+    uint32_t away_shirt_rgb;
+    uint32_t away_shorts_rgb;
+    uint32_t away_socks_rgb;
     int      kit_record;      /* -1: use the measured table */
     bool     stripes;         /* true: enable vertical shirt stripes on pitch */
+    /* The shirt detail a team's players are drawn with: the stripes, collar
+     * and trim the cartridge lays over the shirt colour. Each team's table
+     * entry points at one of the cartridge's own designs, so a pack chooses
+     * among those rather than drawing a new one. */
+    uint8_t  shirt_pattern;       /* ISSD_SHIRT_PATTERN_*; 0 leaves it alone */
+    uint8_t  shirt_pattern_team;  /* the team to copy, for _LIKE_TEAM */
+    /* The colours a shirt pattern draws in. Each team keeps four of its own,
+     * apart from its kit colours, and a design's pixel numbers 12 to 15 pick
+     * among them. Numbers 12, 13, 14 and 15 are the four a pack can set, so this
+     * holds those in that order. Same encoding as the kit colours; 0 means
+     * not given. */
+    uint32_t pattern_colour_rgb[4];
     /* Skin and hair for the two tones the cartridge offers a team. Its kit
      * record keeps one tone as colour 1 (hair) and colours 2-6 (a five-step
      * skin ramp); the other is reached through the per-team pointer tables

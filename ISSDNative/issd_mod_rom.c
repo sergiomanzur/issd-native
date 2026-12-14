@@ -554,12 +554,90 @@ static void write_skin_ramp(uint8_t *rom, size_t rec, uint32_t rgb) {
     write_skin_steps(rom, rec + (size_t)ROM_KIT_SKIN * 2u, rgb);
 }
 
+/* Paint the change strip of a team whose pack names one. The team keeps the
+ * change record its own pointer already names; this only writes into it, and
+ * only when that record is the team's alone, so naming an away kit can never
+ * recolour another team or the team's own home strip.
+ *
+ * Parts the pack leaves out wear the home colour, so a replaced team does
+ * not keep the displaced team's change colours. Skin and hair follow the
+ * home record, so a player does not change complexion between strips. */
+static void patch_away_kit(uint8_t *rom, size_t rom_size, const char *pack_name,
+                           const IssdModTeam *team, size_t rec,
+                           size_t rec_away) {
+    char why[112];
+    if (!rec_away || rec_away + ROM_KIT_STRIDE > rom_size) {
+        snprintf(why, sizeof why, "%s: team %u has no change strip to repaint",
+                 pack_name, team->team_id);
+        issd_mod_result_note_warning(why);
+        return;
+    }
+    if (rec_away == rec) {
+        snprintf(why, sizeof why,
+                 "%s: team %u's change strip is its home strip; away kit skipped",
+                 pack_name, team->team_id);
+        issd_mod_result_note_warning(why);
+        return;
+    }
+    const uint16_t tail_a =
+        (uint16_t)(rom[rec_away + 30] | (rom[rec_away + 31] << 8));
+    const uint16_t tail_b =
+        (uint16_t)(rom[rec_away + 32] | (rom[rec_away + 33] << 8));
+    if (tail_a != ROM_KIT_TAIL_A || tail_b != ROM_KIT_TAIL_B) {
+        snprintf(why, sizeof why,
+                 "%s: team %u's change strip is not where it was measured",
+                 pack_name, team->team_id);
+        issd_mod_result_note_warning(why);
+        return;
+    }
+    /* Every pointer, home or change, that names this record. The team's own
+     * change pointer is one; any other means painting it would recolour
+     * someone else. */
+    int wearers = 0;
+    for (int t = 0; t < ROM_KIT_PTR_TEAMS; t++) {
+        if (kit_offset(rom, rom_size, t, false) == rec_away) wearers++;
+        if (kit_offset(rom, rom_size, t, true) == rec_away) wearers++;
+    }
+    if (wearers > 1) {
+        snprintf(why, sizeof why,
+                 "%s: team %u's change strip is worn by %d; away kit skipped",
+                 pack_name, team->team_id, wearers);
+        issd_mod_result_note_warning(why);
+        return;
+    }
+
+    /* Complexion first, so a pack's own skin_tones (written below) win. */
+    memcpy(rom + rec_away + (size_t)ROM_KIT_HAIR * 2u,
+           rom + rec + (size_t)ROM_KIT_HAIR * 2u,
+           (size_t)(ROM_KIT_SHIRT - ROM_KIT_HAIR) * 2u);
+    const uint32_t shirt = team->away_shirt_rgb ? team->away_shirt_rgb
+                                                : team->shirt_rgb;
+    const uint32_t shorts = team->away_shorts_rgb ? team->away_shorts_rgb
+                                                  : team->shorts_rgb;
+    const uint32_t socks = team->away_socks_rgb ? team->away_socks_rgb
+                                                : team->socks_rgb;
+    if (shirt)  write_part(rom, rec_away, ROM_KIT_SHIRT,  shirt, 3);
+    if (shorts) write_part(rom, rec_away, ROM_KIT_SHORTS, shorts, 3);
+    if (socks)  write_part(rom, rec_away, ROM_KIT_SOCKS,  socks, 2);
+    if (team->hair_rgb[0])
+        write_colour(rom, rec_away, ROM_KIT_HAIR,
+                     to_bgr555(team->hair_rgb[0], 100, 100));
+    if (team->skin_rgb[0])
+        write_skin_ramp(rom, rec_away, team->skin_rgb[0]);
+    printf("[ModLoader] Team %u wears a new change strip.\n", team->team_id);
+}
+
 /* Repaint one team's strip. Returns true when anything changed. */
 static bool patch_kit(uint8_t *rom, size_t rom_size, const char *pack_name,
                       const IssdModTeam *team) {
     const bool has_strip = team->shirt_rgb || team->shorts_rgb || team->socks_rgb;
     const bool has_tone0 = team->skin_rgb[0] || team->hair_rgb[0];
-    if (!has_strip && !has_tone0) return false;
+    const bool has_away = team->away_shirt_rgb || team->away_shorts_rgb ||
+                          team->away_socks_rgb;
+    if (!has_strip && !has_tone0 && !has_away) return false;
+    /* A pack that names a change strip keeps the team's own change record
+     * and paints it, instead of pointing the change strip at the home one. */
+    const bool own_away = has_away && team->team_id < ROM_KIT_PTR_TEAMS;
 
     size_t rec = 0;
     if (team->kit_record >= 0) {
@@ -616,8 +694,12 @@ static bool patch_kit(uint8_t *rom, size_t rom_size, const char *pack_name,
         const size_t home_ptr = ROM_KIT_PTRS_HOME + (size_t)team->team_id * 2u;
         const size_t away_ptr = ROM_KIT_PTRS_AWAY + (size_t)team->team_id * 2u;
         if (home_ptr + 2u > rom_size || away_ptr + 2u > rom_size) return false;
-        rom[home_ptr] = rom[away_ptr] = (uint8_t)addr;
-        rom[home_ptr + 1u] = rom[away_ptr + 1u] = (uint8_t)(addr >> 8);
+        rom[home_ptr] = (uint8_t)addr;
+        rom[home_ptr + 1u] = (uint8_t)(addr >> 8);
+        if (!own_away) {
+            rom[away_ptr] = (uint8_t)addr;
+            rom[away_ptr + 1u] = (uint8_t)(addr >> 8);
+        }
     }
 
     /* Sharing is induced, not shipped. The retail tables give every team its
@@ -651,7 +733,7 @@ static bool patch_kit(uint8_t *rom, size_t rom_size, const char *pack_name,
     /* Only a strip changes which record the change kit wears. Skin and
      * hair go into whichever record each table already names, because a
      * pack may recolour a team without repainting its shirts. */
-    if (has_strip && team->team_id < ROM_KIT_PTR_TEAMS) {
+    if (has_strip && !own_away && team->team_id < ROM_KIT_PTR_TEAMS) {
         size_t home_ptr = ROM_KIT_PTRS_HOME + (size_t)team->team_id * 2u;
         size_t away_ptr = ROM_KIT_PTRS_AWAY + (size_t)team->team_id * 2u;
         if (home_ptr + 2 <= rom_size && away_ptr + 2 <= rom_size) {
@@ -660,7 +742,9 @@ static bool patch_kit(uint8_t *rom, size_t rom_size, const char *pack_name,
         }
     }
     size_t rec_away = kit_offset(rom, rom_size, team->team_id, true);
-    if (rec_away && rec_away + ROM_KIT_STRIDE <= rom_size && rec_away != rec) {
+    if (own_away) {
+        patch_away_kit(rom, rom_size, pack_name, team, rec, rec_away);
+    } else if (rec_away && rec_away + ROM_KIT_STRIDE <= rom_size && rec_away != rec) {
         /* A skin-only pack reaches the change record through its own table
          * entry, which the strip path never has to trust. Check the
          * signature the way the home record is checked before writing. */
@@ -713,10 +797,198 @@ static bool patch_kit(uint8_t *rom, size_t rom_size, const char *pack_name,
             printf("[ModLoader] Team %u '%s' wears vertical stripes.\n", team->team_id, team->name);
         }
     }
-    printf(has_strip ? "[ModLoader] Team %u wears a new strip.\n"
+    printf(has_strip || has_away ? "[ModLoader] Team %u wears a new strip.\n"
                      : "[ModLoader] Team %u wears new skin and hair colours.\n",
            team->team_id);
     return true;
+}
+
+/* ------------------------------------------------ shirt patterns ---- */
+
+/* Each team's outfield sprites get their stripes, collar and trim from a
+ * 16-bit word in a table at $81:CE8A, one per team. The word is an offset
+ * into bank $98, where the cartridge keeps its jersey designs between
+ * $C5D4 and $E5D4 in blocks of $100; $F014 is the blank design. The sprite code adds a
+ * per-frame step to whatever the word names, so a design is a whole block
+ * of frames and the word has to be the start of one - which is why a pack
+ * names a design the cartridge already has (by the team that wears it)
+ * instead of an address of its own. */
+#define ROM_JERSEY_BLANK      0xF014u
+#define ROM_JERSEY_STRIPES    0xDED4u
+#define ROM_JERSEY_FIRST      0xC5D4u
+#define ROM_JERSEY_END        0xE5D4u
+
+/* The retail table holds 29 distinct designs, every one the start of a
+ * 256-byte block (eight frames of 32 bytes) at $C5D4 + n * $100, and $F014 for
+ * a plain shirt. A word between two blocks would start part way into a design,
+ * so alignment is checked as well as range. */
+static bool jersey_word_valid(unsigned word) {
+    return word == ROM_JERSEY_BLANK ||
+           (word >= ROM_JERSEY_FIRST && word < ROM_JERSEY_END &&
+            (word - ROM_JERSEY_FIRST) % 0x100u == 0);
+}
+
+static bool patch_shirt_pattern(uint8_t *rom, size_t rom_size,
+                                const char *pack_name, const IssdModTeam *team) {
+    if (team->shirt_pattern == ISSD_SHIRT_PATTERN_KEEP) return false;
+    char why[112];
+    const size_t table_end = ROM_JERSEY_DETAILS_TABLE + (size_t)ROM_TEAMS * 2u;
+    if (team->team_id >= ROM_TEAMS || table_end > rom_size) return false;
+    const size_t dst = ROM_JERSEY_DETAILS_TABLE + (size_t)team->team_id * 2u;
+    unsigned word = 0;
+    switch (team->shirt_pattern) {
+    case ISSD_SHIRT_PATTERN_NONE:    word = ROM_JERSEY_BLANK;   break;
+    case ISSD_SHIRT_PATTERN_STRIPES: word = ROM_JERSEY_STRIPES; break;
+    case ISSD_SHIRT_PATTERN_LIKE_TEAM: {
+        if (team->shirt_pattern_team >= ROM_TEAMS) return false;
+        const size_t src = ROM_JERSEY_DETAILS_TABLE +
+                           (size_t)team->shirt_pattern_team * 2u;
+        word = (unsigned)(rom[src] | (rom[src + 1] << 8));
+        break;
+    }
+    default: return false;
+    }
+    /* A word that is not a design this cartridge is known to hold - another
+     * revision, or a hack that moved them - is never copied, since pointing
+     * a team at the middle of something else draws garbage. */
+    if (!jersey_word_valid(word)) {
+        snprintf(why, sizeof why,
+                 "%s: team %u's shirt pattern is not where it was measured",
+                 pack_name, team->team_id);
+        issd_mod_result_note_warning(why);
+        return false;
+    }
+    rom[dst]     = (uint8_t)word;
+    rom[dst + 1] = (uint8_t)(word >> 8);
+    printf("[ModLoader] Team %u '%s' wears shirt pattern %04X.\n",
+           team->team_id, team->name, word);
+    return true;
+}
+
+/* ------------------------------------------- pattern colours ---- */
+
+/* A shirt design's pixel numbers do not name the kit's own colours. Numbers
+ * 12 to 15 name four colours each team keeps apart from its kit, in a table
+ * of 43 words at file $00E7D8. Each word is the address, in bank $89, of a
+ * six-word record:
+ *
+ *     $0007, colour 12, colour 13, colour 14, colour 15, $0007
+ *
+ * so the stripes the cartridge draws on Argentina and Wales (design number 15)
+ * are colour 15 of the team's record, and Croatia's chequerboard (number 14)
+ * is colour 14. Measured by changing those words on the retail image and
+ * looking at a team in a match.
+ *
+ * Colour 12 is the odd one. The record's first colour is loaded into the
+ * palette like the others, but three routines then overwrite it, one per place
+ * a team's colours are set up (the pre-match screen, the match, and the
+ * menu), all the same way: take the byte at DATA_828459 + team * 2 (+ 1 for
+ * the change strip), and if it is not zero use it as a byte offset into a short
+ * list of eleven colours at DATA_89832A and store that colour as colour 12.
+ * Zero means "leave the record's own first colour alone". Every team's byte is
+ * one of ten of those shared colours, which is why twelve teams show the same
+ * dark red and why Northern Ireland, U.S.A. and EUROSTAR B draw their stripes
+ * in white, red and black. Measured by catching the write that turns Brazil's
+ * magenta record word into its dark green, then reading the routine that did it.
+ *
+ * So a pack sets colour 12 for one team without touching the shared list: both
+ * of that team's bytes become zero and the colour goes into the record's first
+ * word. That changes the home and the change strip together, like the rest of
+ * the pattern colours. Number 10 (a dark brown, the same on every team) is not
+ * in any of these and cannot be set.
+ *
+ * Each team's record is its own: the 42 addresses are distinct, so changing
+ * one changes one team. The $0007 words at the ends are the signature - if one
+ * is missing for any team, this is not the cartridge it was measured on and
+ * nothing is written. The byte table must also read as it did: 84 even bytes,
+ * none above the list's last colour, and the list's own $0015 length word. */
+#define ROM_DETAIL_PTRS       0x00E7D8u
+#define ROM_DETAIL_WORDS      6u
+#define ROM_DETAIL_END_MARK   0x0007u
+#define ROM_C12_INDEX_TABLE   0x010459u   /* DATA_828459: 2 bytes per team */
+#define ROM_C12_LIST          0x04832Au   /* DATA_89832A: $0015, 11 colours */
+#define ROM_C12_LIST_LAST     0x16u
+
+static bool detail_record(const uint8_t *rom, size_t rom_size, unsigned team,
+                          size_t *out) {
+    const size_t base = (size_t)(ROM_KIT_BANK & 0x7Fu) * 0x8000u;
+    if (team >= ROM_TEAMS ||
+        ROM_DETAIL_PTRS + (size_t)ROM_KIT_PTR_TEAMS * 2u > rom_size)
+        return false;
+    const uint16_t addr = (uint16_t)(rom[ROM_DETAIL_PTRS + team * 2] |
+                                     (rom[ROM_DETAIL_PTRS + team * 2 + 1] << 8));
+    if (addr < 0x8000u) return false;
+    const size_t off = base + (addr - 0x8000u);
+    if (off + ROM_DETAIL_WORDS * 2u > rom_size) return false;
+    const unsigned head = (unsigned)(rom[off] | (rom[off + 1] << 8));
+    const unsigned tail = (unsigned)(rom[off + 10] | (rom[off + 11] << 8));
+    /* ALL-AMERICAN-STAR's record is the last in the run and has no closing
+     * mark on the retail image, so only its opening one is required. */
+    if (head != ROM_DETAIL_END_MARK) return false;
+    if (team != ROM_TEAMS - 1 && tail != ROM_DETAIL_END_MARK) return false;
+    *out = off;
+    return true;
+}
+
+/* The change-of-source bytes for colour 12 look as they did on the retail
+ * image. */
+static bool c12_table_ok(const uint8_t *rom, size_t rom_size) {
+    if (ROM_C12_INDEX_TABLE + ROM_TEAMS * 2u > rom_size ||
+        ROM_C12_LIST + 2u > rom_size)
+        return false;
+    if ((rom[ROM_C12_LIST] | (rom[ROM_C12_LIST + 1] << 8)) != 0x0015)
+        return false;
+    for (unsigned i = 0; i < ROM_TEAMS * 2u; i++) {
+        const uint8_t b = rom[ROM_C12_INDEX_TABLE + i];
+        if ((b & 1u) || b > ROM_C12_LIST_LAST) return false;
+    }
+    return true;
+}
+
+static bool patch_pattern_colours(uint8_t *rom, size_t rom_size,
+                                  const char *pack_name,
+                                  const IssdModTeam *team) {
+    if (!team->pattern_colour_rgb[0] && !team->pattern_colour_rgb[1] &&
+        !team->pattern_colour_rgb[2] && !team->pattern_colour_rgb[3])
+        return false;
+    if (team->team_id >= ROM_TEAMS) return false;   /* an added team */
+    char why[112];
+    size_t rec[ROM_TEAMS];
+    bool ok = true;
+    for (unsigned t = 0; ok && t < ROM_TEAMS; t++) {
+        ok = detail_record(rom, rom_size, t, &rec[t]);
+        /* A shared record would repaint someone else's shirt as well. */
+        for (unsigned u = 0; ok && u < t; u++)
+            if (rec[u] == rec[t]) ok = false;
+    }
+    if (team->pattern_colour_rgb[0] && !c12_table_ok(rom, rom_size)) ok = false;
+    if (!ok) {
+        snprintf(why, sizeof why,
+                 "%s: team %u's pattern colours are not where they were measured",
+                 pack_name, team->team_id);
+        issd_mod_result_note_warning(why);
+        return false;
+    }
+    bool wrote = false;
+    if (team->pattern_colour_rgb[0]) {
+        /* Colour 12: stop the shared list overriding it, then set it. */
+        rom[ROM_C12_INDEX_TABLE + team->team_id * 2u] = 0;
+        rom[ROM_C12_INDEX_TABLE + team->team_id * 2u + 1u] = 0;
+        write_colour(rom, rec[team->team_id], 1u,
+                     to_bgr555(team->pattern_colour_rgb[0], 100, 100));
+        wrote = true;
+    }
+    for (unsigned i = 1; i < 4; i++) {
+        if (!team->pattern_colour_rgb[i]) continue;
+        /* Words 2, 3 and 4 of the record are colours 13, 14 and 15. */
+        write_colour(rom, rec[team->team_id], 1u + i,
+                     to_bgr555(team->pattern_colour_rgb[i], 100, 100));
+        wrote = true;
+    }
+    if (wrote)
+        printf("[ModLoader] Team %u '%s' has its own pattern colours.\n",
+               team->team_id, team->name);
+    return wrote;
 }
 
 /* ------------------------------------------------ keeper kits ---- */
@@ -1469,6 +1741,14 @@ int issd_mod_apply_to_rom(uint8_t *rom, size_t rom_size) {
                        team->team_id, team->name);
             if (patch_formation(rom, rom_size, pack->name, team, n))
                 formations_patched++;
+            /* After the strip, so a pattern the pack names beats `stripes`. */
+            if (team->stripes && team->shirt_pattern != ISSD_SHIRT_PATTERN_KEEP) {
+                char why[112];
+                snprintf(why, sizeof why,
+                         "%s: team %u gives both stripes and shirt_pattern; "
+                         "shirt_pattern wins", pack->name, team->team_id);
+                issd_mod_result_note_warning(why);
+            }
             if (patch_kit(rom, rom_size, pack->name, team)) {
                 kits_patched++;
                 /* The keeper record is a separate palette behind its own
@@ -1480,6 +1760,8 @@ int issd_mod_apply_to_rom(uint8_t *rom, size_t rom_size) {
                     patch_keeper_skin(rom, rom_size, pack->name, team))
                     keepers_patched++;
             }
+            patch_shirt_pattern(rom, rom_size, pack->name, team);
+            patch_pattern_colours(rom, rom_size, pack->name, team);
             /* Tone 1 and the select-screen heads are not part of the kit
              * record, so both are reached by the team's table slot - the
              * stock id, or the slot an added team was just handed. */

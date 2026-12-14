@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+- Add `tools/preview_kit.py`: draws a pack's home and away kits, and says which
+  `pattern_colour_*` keys the chosen pattern uses.
+- Add `pattern_colour_12`, `pattern_colour_13`, `pattern_colour_14` and
+  `pattern_colour_15` to roster packs: the four colours a team's shirt design is
+  drawn in. Unrecognised cartridges get a warning and no change. MODDING.md
+  lists every team's own four.
+
+- Add `away_shirt`, `away_shorts` and `away_socks` to roster packs. A team that
+  names a change strip has its own change palette painted instead of pointed at
+  the home strip; a record any other team's pointer names is left alone with a
+  warning. Packs without the keys behave as before.
+
+- Add `shirt_pattern` to roster packs: `"none"`, `"stripes"`, or a team number
+  whose own shirt design to wear. It writes the team's entry in the jersey
+  detail table, only ever with a design the cartridge already holds, and warns
+  and skips a cartridge that keeps something else there. `stripes` keeps its
+  meaning.
+
 - Add a named per-player look vocabulary (`skin`, `hair_color`, `hair_style`)
   and an offline fitter, `tools/fit_looks.py`, backed by `tools/looks.py`: it
   turns those labels into a team's `skin_tones` and each player's `skin_tone`

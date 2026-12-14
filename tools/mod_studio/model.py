@@ -27,7 +27,9 @@ PLAYER_KEYS = ("name", "shirt_number", "position", "skin_tone", "hair_style") \
     + ATTRIBUTES
 TEAM_KEYS = ("new_team", "team_id", "name", "short_name", "country_code",
              "plate_name", "photo", "formation", "tactics",
-             "shirt", "shorts", "socks", "kit_record", "skin_tones",
+             "shirt", "shorts", "socks", "away_shirt", "away_shorts",
+             "away_socks", "shirt_pattern", "pattern_colour_12", "pattern_colour_13",
+             "pattern_colour_14", "pattern_colour_15", "kit_record", "skin_tones",
              "players")
 STADIUM_KEYS = ("stadium_id", "name", "display_name", "pitch_length",
                 "pitch_width", "stadium_profile")

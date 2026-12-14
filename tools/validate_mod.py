@@ -274,7 +274,10 @@ def check_team(report, team, index, formations, seen_ids):
     elif isinstance(flag, str) and not flag.lower().endswith(".bmp"):
         report.error(where, "flag must be a 32-bit .bmp; %r is not" % (flag,))
 
-    for key in ("shirt", "shorts", "socks"):
+    for key in ("shirt", "shorts", "socks",
+                "away_shirt", "away_shorts", "away_socks",
+                "pattern_colour_12", "pattern_colour_13", "pattern_colour_14",
+                "pattern_colour_15"):
         colour = team.get(key)
         if colour is None:
             continue
@@ -295,6 +298,18 @@ def check_team(report, team, index, formations, seen_ids):
     stripes = team.get("stripes")
     if stripes is not None and not isinstance(stripes, bool):
         report.error(where, "stripes must be true or false")
+
+    pattern = team.get("shirt_pattern")
+    if pattern is not None:
+        if isinstance(pattern, bool) or not (
+                pattern in ("none", "stripes") or
+                (isinstance(pattern, int) and 0 <= pattern < 42)):
+            report.error(where, 'shirt_pattern must be "none", "stripes" or the '
+                         "number (0-41) of a team whose design to wear, not %r"
+                         % (pattern,))
+        elif stripes:
+            report.warn(where, "stripes and shirt_pattern are both given; "
+                        "shirt_pattern wins")
 
     # The two skin/hair tones the cartridge offers a team. Index 0 is the
     # default carried in the kit record's colours 1-6, index 1 the alternate

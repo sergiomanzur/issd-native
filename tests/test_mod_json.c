@@ -185,8 +185,31 @@ int main(int argc, char **argv) {
     assert(p->teams[0].socks_rgb  == 0xFFFFFFFFu && "lower case reads too");
     assert(p->teams[0].kit_record == 27);
 
+    p = load(dir, "awaykit.json", "{\"name\":\"AwayKit\",\"teams\":[{\"team_id\":35,\"shirt\":\"#C8102E\",\"away_shirt\":\"#FFFFFF\",\"away_shorts\":\"123a6b\",\"away_socks\":\"#000000\"}]}");
+    assert(p && p->team_count == 1);
+    assert(p->teams[0].away_shirt_rgb == 0xFFFFFFFFu);
+    assert(p->teams[0].away_shorts_rgb == 0xFF123A6Bu && "bare hex reads too");
+    assert(p->teams[0].away_socks_rgb == 0xFF000000u && "black is not 'not given'");
+    assert(p->teams[0].shirt_rgb == 0xFFC8102Eu);
+
     /* Anything that is not six hex digits leaves the part alone rather
      * than painting a team some arbitrary colour. */
+    p = load(dir, "pattern.json", "{\"name\":\"Pat\",\"teams\":[{\"team_id\":1,\"shirt_pattern\":\"none\"},{\"team_id\":2,\"shirt_pattern\":\"stripes\"},{\"team_id\":3,\"shirt_pattern\":31},{\"team_id\":4,\"shirt_pattern\":99},{\"team_id\":5,\"shirt_pattern\":\"hoops\"}]}");
+    assert(p && p->team_count == 5);
+    assert(p->teams[0].shirt_pattern == ISSD_SHIRT_PATTERN_NONE);
+    assert(p->teams[1].shirt_pattern == ISSD_SHIRT_PATTERN_STRIPES);
+    assert(p->teams[2].shirt_pattern == ISSD_SHIRT_PATTERN_LIKE_TEAM &&
+           p->teams[2].shirt_pattern_team == 31);
+    assert(p->teams[3].shirt_pattern == ISSD_SHIRT_PATTERN_KEEP && "no such team");
+    assert(p->teams[4].shirt_pattern == ISSD_SHIRT_PATTERN_KEEP && "unknown name");
+    p = load(dir, "detail.json", "{\"name\":\"Det\",\"teams\":[{\"team_id\":1,\"pattern_colour_13\":\"#112233\",\"pattern_colour_15\":\"#FF0000\",\"pattern_colour_12\":\"#00FF00\"},{\"team_id\":2,\"pattern_colour_14\":\"oops\"}]}");
+    assert(p && p->team_count == 2);
+    assert((p->teams[0].pattern_colour_rgb[0] & 0xFFFFFFu) == 0x00FF00u && "12");
+    assert((p->teams[0].pattern_colour_rgb[1] & 0xFFFFFFu) == 0x112233u && "13");
+    assert(!p->teams[0].pattern_colour_rgb[2] && "14 not given");
+    assert((p->teams[0].pattern_colour_rgb[3] & 0xFFFFFFu) == 0xFF0000u && "15");
+    assert(!p->teams[1].pattern_colour_rgb[2] && "a mistyped colour is ignored");
+
     p = load(dir, "badkit.json", "{\"name\":\"BadKit\",\"teams\":[{\"team_id\":35,\"shirt\":\"red\",\"shorts\":\"#12\",\"socks\":12345}]}");
     assert(p && p->team_count == 1);
     assert(p->teams[0].shirt_rgb == 0 && p->teams[0].shorts_rgb == 0);

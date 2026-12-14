@@ -324,6 +324,9 @@ half-read.
 | `shirt` | `"#RRGGBB"` | Shirt colour. The three shades the cartridge uses are derived from it. |
 | `shorts` | `"#RRGGBB"` | Shorts colour. |
 | `socks` | `"#RRGGBB"` | Sock colour. |
+| `shirt_pattern` | `"none"`, `"stripes"`, or a team number 0-41 | The stripes, collar and trim laid over the shirt colour. `"none"` draws plain; `"stripes"` is the same as `stripes: true`; a number gives the team the design that team wears, so the cartridge's own designs are all reachable by naming who wears them. Wins over `stripes` when both are given. See section 6c. |
+| `away_shirt`, `away_shorts`, `away_socks` | `"#RRGGBB"` | The change (away) strip. Give any of them and the team's own change palette is painted with these; leave all out and the change strip follows the home strip as before. A part left out wears the home colour. See section 6b. |
+| `pattern_colour_12`, `pattern_colour_13`, `pattern_colour_14`, `pattern_colour_15` | `"#RRGGBB"` | The four colours a shirt design draws in (the "detail colours"). Each team has its own. They recolour the stripes or blocks of whatever `shirt_pattern` the team wears; they do not touch `shirt`, `shorts` or `socks`. See section 6c. |
 | `kit_record` | 0-83 | Redirects the team's home and away strip to this palette before painting it. Use it to move a team onto another record - see section 6a. Needs a strip colour to take effect. |
 | `skin_tones` | array | One or two `{ "skin": "#RRGGBB", "hair": "#RRGGBB" }` objects: the team's default tone and its alternate. A player's `skin_tone` picks between them. See section 6a. |
 | `formation` | text | See section 6. Optional. |
@@ -509,6 +512,62 @@ Palette recoloring alone is flat per part. The mod loader also supports vertical
 shirt stripes through the `stripes` field and the original jersey-detail
 mapping; this does not provide arbitrary replacement sprite artwork.
 
+**Naming a change strip.** By default a pack that gives a strip also points
+the team's change strip at its home strip, so a replaced team does not keep
+the displaced team's away colours. Add `away_shirt`, `away_shorts` or
+`away_socks` and the loader instead leaves the change pointer alone and paints
+the team's own change record, copying hair and skin from the home record so a
+player does not change complexion between strips:
+
+```json
+  { "team_id": 35, "shirt": "#C8102E", "shorts": "#123A6B", "socks": "#FFFFFF",
+    "away_shirt": "#FFFFFF", "away_shorts": "#C8102E", "away_socks": "#FFFFFF" }
+```
+
+A part left out wears the home colour. The change record is only painted when
+it belongs to that team alone: if another team's home or change pointer names
+it (for example a `kit_record` that landed on it), or an earlier pack already
+pointed it at the home strip, the loader warns and leaves it alone rather than
+recolour someone else. `stripes` is per team, so a striped home strip stripes
+the change strip too.
+
+**Shirt patterns.** Each team's players get their stripes, collar and trim
+from a design the cartridge keeps in bank `$98`, chosen by a one-word entry in
+a per-team table at `$81:CE8A`. A pack picks among the designs the cartridge
+already has:
+
+```json
+  { "team_id": 35, "shirt": "#006847", "shirt_pattern": 31 }
+```
+
+`31` gives Uruguay the design Argentina wears. The retail cartridge holds 29
+designs and a plain one, so the choice is by who wears them (team numbers are
+in section 4):
+
+| Design | Worn by |
+|---|---|
+| plain | England, Austria, Czech Rep., Uruguay |
+| thin vertical lines (what `stripes` writes) | Argentina, Wales |
+| the same lines in another colour slot | N. Ireland, U.S.A., EUROSTAR B |
+| chequerboard | Croatia |
+| horizontal band | Germany |
+| horizontal bars | Turkey, AFRICAN STAR |
+| shared collar and trim detail | Italy and Holland; Ireland and Scotland; Greece and Mexico; Swiss and Nigeria; Brazil and Colombia |
+| their own design | every other team |
+
+The descriptions come from the designs' graphics in the retail cartridge. A
+a design draws in the wearing team's detail colours (see section 6c) and collar
+and trim follow `shorts`, so the same one looks different on different teams.
+`"none"` removes the detail and `"stripes"` is
+the design `stripes: true` has always used. Only the cartridge's own designs
+are offered. An entry is written only when it is the plain design or the start
+of a design block (`$98:C5D4` to `$98:E4D4`, in steps of `$100`); on a
+cartridge that keeps something else there the loader warns and leaves the team
+alone, because a word that points into the middle of other data draws garbage.
+The design is shared by the home and change
+strips. It does not draw new patterns: hoops and halves appear only if the
+cartridge already holds a design like that.
+
 **Home and away strips are not shared.** The loader reads each team's home
 and away palette addresses from the cartridge's pointer tables; measured on
 the retail image, those 86 pointers name 86 distinct records, so recolouring
@@ -682,6 +741,198 @@ would rather draw big. The cartridge's grey mount is left showing around
 it.
 
 Most editors save 32-bit BMPs bottom-up; both orders are read.
+
+---
+
+## 6b. Away kits
+
+A team has a home kit and an away kit. The game wears the away kit when the two
+teams' colours would clash, and you can also pick it by hand before a match
+(see "Seeing it in a match" below). Without these keys, a pack that sets a home
+kit leaves the away kit pointing at the home kit.
+
+```json
+{
+  "team_id": 35,
+  "name": "Uruguay",
+  "shirt": "#7BAFD4", "shorts": "#000000", "socks": "#000000",
+  "away_shirt": "#FFFFFF", "away_shorts": "#000000"
+}
+```
+
+### The keys
+
+| Key | What it sets |
+|---|---|
+| `away_shirt` | the away shirt colour, as `"#RRGGBB"` |
+| `away_shorts` | the away shorts colour |
+| `away_socks` | the away sock colour |
+
+- Give any one of them and the team gets its own away kit.
+- A part you leave out copies the home colour.
+- Skin and hair match the home kit, so a player looks the same in both.
+- If another team shares this team's away kit data, the loader warns and leaves
+  it alone instead of recolouring that other team.
+- The goalkeeper's kit is separate and not covered.
+
+### Seeing it in a match
+
+On the pre-match menu, scroll to **TEAM COLORS**. Each team shows **TYPE 1**
+(home kit), **TYPE 2** (away kit) and **EDIT**. Pick TYPE 2 to look at an away
+kit without needing a clash. EDIT changes colours for that match only.
+
+---
+
+## 6c. Shirt patterns and detail colours
+
+The stripes, bands and marks drawn on a shirt are called its **pattern**. A
+pattern is drawn on top of the shirt colour using a few extra colours called the
+**detail colours**. Both can be set per team.
+
+```json
+{ "team_id": 30, "shirt": "#e0e000", "shirt_pattern": 31, "pattern_colour_15": "#ff00ff" }
+```
+
+### Choosing a pattern: `shirt_pattern`
+
+| Value | Result |
+|---|---|
+| `"none"` | a plain shirt |
+| `"stripes"` | thin vertical stripes |
+| `0` to `41` | the pattern that team wears |
+
+The game has one pattern per team, so you choose by naming a team. You can only
+use patterns that already exist: no new shapes, and no hoops or halves.
+
+The pattern applies to both the home and the away kit.
+
+**To give a team another team's pattern, use that team's number.** For example,
+to give a shirt Sweden's pattern, write `"shirt_pattern": 11`. To give it
+Argentina's thin stripes, write `31`.
+
+![Every team's shirt pattern, labelled with its team number and the detail-colour numbers it uses](img/shirt_patterns.png)
+
+The picture is a simplified front view: a plain grey shirt with the pattern
+drawn on the chest, each dot coloured by its detail-colour number (see
+"Colouring a pattern" below). The real colours in the game depend on the team.
+The table says the same in words.
+
+| Team | Name | Colours it uses | What it looks like |
+|---|---|---|---|
+| 0 | Italy | 12 | a few dots and a 2x2 blob; nearly plain |
+| 1 | Holland | 12 | a few dots and a 2x2 blob; nearly plain |
+| 2 | England | none | plain, nothing drawn |
+| 3 | Norway | 12, 14 | curved marks at both sides of the chest |
+| 4 | Spain | 10, 12 | one vertical line on each side of the chest |
+| 5 | Ireland | 12, 15 | thin vertical lines across the chest plus a small centre mark |
+| 6 | Portugal | 12, 13 | sparse curved marks at the collar and sides |
+| 7 | Denmark | 13 | marks at both shoulders plus a small centre block |
+| 8 | Germany | 13, 14, 15 | solid horizontal band across the upper chest, shaded in three steps |
+| 9 | France | 12, 14 | zig-zag lattice down both sides of the chest |
+| 10 | Belgium | 12 | marks at both shoulders plus a short centre mark |
+| 11 | Sweden | 12, 14, 15 | side panels with a short centre column |
+| 12 | Romania | 12, 15 | V-shaped chest mark |
+| 13 | Bulgaria | 14, 15 | diagonal marks at both sides |
+| 14 | Russia | 12, 13 | curved marks at the sides plus a centre block |
+| 15 | Swiss | 15 | one 2x2 block at the centre of the chest |
+| 16 | Greece | 13 | one 2x2 block at the centre of the chest |
+| 17 | Croatia | 14 | chequerboard |
+| 18 | Austria | none | plain, nothing drawn |
+| 19 | Wales | 15 | thin vertical lines; `"stripes"` gives this one |
+| 20 | Scotland | 12, 15 | thin vertical lines across the chest plus a small centre mark |
+| 21 | N.Ireland | 12 | thin vertical lines |
+| 22 | Czech.Rep | none | plain, nothing drawn |
+| 23 | Poland | 14 | marks at both shoulders plus a small centre block |
+| 24 | Japan | 12, 14, 15 | V-shaped lattice |
+| 25 | S.Korea | 12, 13, 14, 15 | wide V-shaped lattice |
+| 26 | Turkey | 12, 13 | one horizontal bar across the chest, two-tone |
+| 27 | Nigeria | 15 | one 2x2 block at the centre of the chest |
+| 28 | Cameroon | 10 | one 2x2 block at the centre of the chest |
+| 29 | Morocco | 10, 14, 15 | triangular V chest with bars across the shoulders |
+| 30 | Brazil | 12 | one 2x2 block at the centre of the chest |
+| 31 | Argentina | 15 | thin vertical lines; `"stripes"` gives this one |
+| 32 | Colombia | 12 | one 2x2 block at the centre of the chest |
+| 33 | Mexico | 13 | one 2x2 block at the centre of the chest |
+| 34 | U.S.A | 12 | thin vertical lines |
+| 35 | Uruguay | none | plain, nothing drawn |
+| 36 | ALL-STAR | 13 | centre column with marks at both sides |
+| 37 | EUROSTAR-A | 12 | sparse curved marks at the sides |
+| 38 | EUROSTAR-B | 12 | thin vertical lines |
+| 39 | ASIAN-STAR | 10, 14 | wide diamond lattice |
+| 40 | AFRICAN-STAR | 12, 13 | one horizontal bar across the chest, two-tone |
+| 41 | ALL-AMERICAN-STAR | 12 | marks at the shoulders and a block on the lower chest |
+
+"Colours it uses" lists which detail-colour numbers (below) the pattern is drawn
+in. The number 10 is a fixed dark brown.
+
+### Colouring a pattern: the detail colours
+
+Every team has four detail colours, numbered **12, 13, 14 and 15**. A pattern is
+drawn in some of them. They belong to the team, not to its kit, so the same
+pattern looks different on different teams, and changing `shirt`, `shorts` or
+`socks` does not change them.
+
+| Key | Number | Example of what it colours |
+|---|---|---|
+| `pattern_colour_12` | 12 | the thin stripes of patterns 21, 34 and 38 |
+| `pattern_colour_13` | 13 | the blocks of pattern 36 |
+| `pattern_colour_14` | 14 | the chequerboard of pattern 17 |
+| `pattern_colour_15` | 15 | the stripes of patterns 19 and 31 |
+
+- Values are `"#RRGGBB"`. Leave a key out to keep the team's own colour.
+- They apply to both the home and the away kit.
+- Number 10 (the dark brown) is the same on every team and can't be changed.
+- The team's flag on the match scoreboard uses the same colours.
+- Pick a `shirt` colour that differs from the pattern colours, or the pattern
+  won't show against it.
+
+To work out which numbers a pattern needs, look at the "Colours it uses" column
+above. To recolour only the stripes of pattern 31, for example, set
+`pattern_colour_15` and leave the rest.
+
+### Worked example: a red shirt with a yellow sun
+
+The goal: a red home kit with a yellow burst on the chest, and a white away kit.
+
+1. **Pick a pattern from the picture above.** The burst on team 24 (Japan) looks
+   closest, so use `"shirt_pattern": 24`.
+2. **Read its "Colours it uses".** Pattern 24 says `colours: 12 14 15`, so it is
+   drawn in three colours.
+3. **Write one key for each of those numbers.** `12` and `14` get yellow, `15` a
+   slightly darker gold. Numbers a pattern does not use can be left out.
+4. **Set the kit colours** as usual, including the `away_*` ones.
+
+```json
+{
+  "team_id": 16,
+  "name": "North Macedonia",
+  "shirt": "#D20000", "shorts": "#D20000", "socks": "#D20000",
+  "away_shirt": "#FFFFFF", "away_shorts": "#FFFFFF", "away_socks": "#FFFFFF",
+  "shirt_pattern": 24,
+  "pattern_colour_12": "#FFD800",
+  "pattern_colour_14": "#FFD800",
+  "pattern_colour_15": "#F2A800"
+}
+```
+
+The result, home kit on the left and away kit on the right:
+
+![A red shirt with a yellow burst on the chest, and a white shirt with the same burst](img/example_red_yellow_sun.png)
+
+Notes on what you see:
+- The same pattern is drawn on the away kit. Yellow on white is faint, so a
+  darker gold works better there.
+- The collar and cuffs take the shorts colour, which is why they are red.
+- On a plain white kit the shorts look light grey rather than white. That is how
+  the game shades them.
+
+### Checking a pack
+
+`python tools/validate_mod.py <pack.json>` checks that the away and detail
+colours are `"#RRGGBB"` and that `shirt_pattern` is `"none"`, `"stripes"` or a
+team number from 0 to 41. To see what a pack will look like before you play it,
+use `tools/preview_kit.py` (section 9). Mod Studio keeps these keys when it saves a pack but
+does not draw them yet.
 
 ---
 
@@ -923,6 +1174,26 @@ that load fine and then disappoint. `--strict` fails on warnings too, which
 is what you want in a generate-and-check loop. The formation names it
 checks against are read out of the game's own source, so it cannot drift.
 
+### See the kits before you play
+
+```sh
+python tools/preview_kit.py mods/my_pack.json
+```
+
+Draws every team in the pack that sets a kit colour or a shirt pattern, with the
+home kit on the left and the away kit on the right, into the folder
+`kit_previews/` (one picture per team; `--out` and `--scale` change that). Section
+6c's worked example is drawn this way.
+
+It also lists which `pattern_colour_*` keys the chosen pattern uses, and warns
+about any you have not set, so you know which ones are worth writing.
+
+- It is a simplified front view, not a game screenshot, and needs no game files.
+- A colour you leave out is drawn mid grey, because the game then uses the
+  team's own colour and the tool can't know it.
+- A team that sets detail colours but no `shirt_pattern` keeps its own pattern,
+  which the tool can't draw. Add a `shirt_pattern` to see the colours on a shape.
+
 ### Slots are positional
 
 The order of the `players` array **is** the team sheet. `shirt_number` is a
@@ -1156,8 +1427,9 @@ Being straight about the ceiling saves everyone time.
   is what there is. Past 42 the grid itself would have to grow.
 - **Keeping an all-star side *and* adding a team in its cell.** A cell is
   one or the other.
-- **Arbitrary shirt patterns.** Vertical stripes have a native override; this
-  does not provide general sprite artwork or arbitrary hooped patterns.
+- **Arbitrary shirt patterns.** `shirt_pattern` chooses among the designs the
+  cartridge already holds; it cannot draw a new one or hoops the cartridge does
+  not have. Its colours are settable (`pattern_colour_12`-`15`), except one.
 - **The team name in the match HUD.** Select-screen plates can be renamed and
   select/HUD flags replaced; the match name graphic still has its original limit.
 - **More than 20 players per squad.**

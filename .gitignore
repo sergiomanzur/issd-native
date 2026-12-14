@@ -58,6 +58,7 @@ saves/
 # content, not the screen captures the rule above is aimed at.
 !mods/**/*.bmp
 *.png
+!docs/img/*.png
 
 # The editor's assets are cut out of screenshots but they are not
 # screenshots - the eight pitches and the four players it shows are the

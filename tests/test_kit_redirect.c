@@ -74,6 +74,57 @@ int main(void) {
     issd_mod_result_reset(); issd_mod_apply_to_rom(rom, sizeof rom);
     assert(issd_mod_last_result()->warnings > 0);
     assert(pointed_record(HOME, 19) == 36 && pointed_record(AWAY, 19) == 36);
+
+    /* A pack that names a change strip paints the team's own change record
+     * and leaves the change pointer where it was. */
+    memset(rom, 0xEE, sizeof rom);
+    for (unsigned i = 0; i < 84; i++) {
+        rom[record(i) + 30] = 0x20; rom[record(i) + 31] = 1;
+        rom[record(i) + 32] = 0x1F; rom[record(i) + 33] = 0;
+    }
+    pointer(HOME, 18, 17); pointer(AWAY, 18, 53);
+    pointer(HOME, 19, 18); pointer(AWAY, 19, 54);
+    for (unsigned c = 1; c <= 6; c++) {           /* hair and skin of the new home record */
+        rom[record(36) + c * 2u] = (uint8_t)(0x10 + c); rom[record(36) + c * 2u + 1u] = 0x02;
+    }
+    uint8_t other_away[34], other_home[34];
+    memcpy(other_away, rom + record(54), 34);
+    memcpy(other_home, rom + record(18), 34);
+    memset(team, 0, sizeof *team);
+    team->team_id = 18; team->kit_record = 36;
+    team->shirt_rgb = 0xFFC8102Eu;
+    team->away_shirt_rgb = 0xFFFFFFFFu;           /* shorts and socks: home */
+    team->shorts_rgb = 0xFF123A6Bu;
+    issd_mod_result_reset();
+    issd_mod_apply_to_rom(rom, sizeof rom);
+    assert(pointed_record(HOME, 18) == 36);       /* home redirected */
+    assert(pointed_record(AWAY, 18) == 53);       /* away kept, not aliased */
+    assert(memcmp(rom + record(36) + 14, rom + record(53) + 14, 6) != 0);
+    assert(memcmp(rom + record(36) + 20, rom + record(53) + 20, 6) == 0);  /* shorts */
+    assert(memcmp(rom + record(36) + 2, rom + record(53) + 2, 12) == 0);   /* skin */
+    assert(memcmp(other_away, rom + record(54), 34) == 0);
+    assert(memcmp(other_home, rom + record(18), 34) == 0);
+    assert(issd_mod_last_result()->warnings == 0);
+
+    /* Away colours alone leave the home strip and pointers untouched. */
+    uint8_t home_before[34]; memcpy(home_before, rom + record(18), 34);
+    memset(team, 0, sizeof *team);
+    team->team_id = 19; team->kit_record = -1;
+    team->away_shirt_rgb = 0xFF00AA00u;
+    issd_mod_result_reset();
+    issd_mod_apply_to_rom(rom, sizeof rom);
+    assert(pointed_record(HOME, 19) == 18 && pointed_record(AWAY, 19) == 54);
+    assert(memcmp(home_before, rom + record(18), 34) == 0);
+    assert(memcmp(other_away, rom + record(54), 34) != 0);
+
+    /* A change strip another team also wears is not painted. */
+    pointer(AWAY, 19, 18);                        /* now it is team 19's home */
+    pointer(HOME, 19, 18);
+    memcpy(home_before, rom + record(18), 34);
+    issd_mod_result_reset();
+    issd_mod_apply_to_rom(rom, sizeof rom);
+    assert(issd_mod_last_result()->warnings > 0);
+    assert(memcmp(home_before, rom + record(18), 34) == 0);
     puts("kit redirect isolation passed");
     return 0;
 }

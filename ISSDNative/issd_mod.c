@@ -172,6 +172,39 @@ static bool team_member(JsonReader *r, const char *key, void *ctx) {
     if (strcmp(key, "shirt") == 0)        return json_colour(r, &t->shirt_rgb);
     if (strcmp(key, "shorts") == 0)       return json_colour(r, &t->shorts_rgb);
     if (strcmp(key, "socks") == 0)        return json_colour(r, &t->socks_rgb);
+    if (strcmp(key, "shirt_pattern") == 0) {
+        /* "none", "stripes", or a team number whose design to wear. Anything
+         * else costs that field only, as a mistyped colour does. */
+        json_skip_ws(r);
+        if (*r->p == '"') {
+            char text[16];
+            if (!json_string(r, text, sizeof text)) return false;
+            if (strcmp(text, "none") == 0)
+                t->shirt_pattern = ISSD_SHIRT_PATTERN_NONE;
+            else if (strcmp(text, "stripes") == 0)
+                t->shirt_pattern = ISSD_SHIRT_PATTERN_STRIPES;
+            return true;
+        }
+        long v = 0;
+        if (*r->p < '0' || *r->p > '9') return json_skip_value(r);
+        if (!json_number(r, &v)) return false;
+        if (v >= 0 && v < ISSD_ROM_TEAMS) {
+            t->shirt_pattern = ISSD_SHIRT_PATTERN_LIKE_TEAM;
+            t->shirt_pattern_team = (uint8_t)v;
+        }
+        return true;
+    }
+    if (strcmp(key, "pattern_colour_12") == 0)
+        return json_colour(r, &t->pattern_colour_rgb[0]);
+    if (strcmp(key, "pattern_colour_13") == 0)
+        return json_colour(r, &t->pattern_colour_rgb[1]);
+    if (strcmp(key, "pattern_colour_14") == 0)
+        return json_colour(r, &t->pattern_colour_rgb[2]);
+    if (strcmp(key, "pattern_colour_15") == 0)
+        return json_colour(r, &t->pattern_colour_rgb[3]);
+    if (strcmp(key, "away_shirt") == 0)   return json_colour(r, &t->away_shirt_rgb);
+    if (strcmp(key, "away_shorts") == 0)  return json_colour(r, &t->away_shorts_rgb);
+    if (strcmp(key, "away_socks") == 0)   return json_colour(r, &t->away_socks_rgb);
     if (strcmp(key, "stripes") == 0) {
         json_skip_ws(r);
         if (*r->p == 't' || *r->p == 'f') {
