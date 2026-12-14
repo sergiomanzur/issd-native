@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0-beta.2 - 2026-12-14
 
 - Fix severe performance regression on Windows, SteamOS and Android: the
   retail/hack execution-mode check re-hashed the entire 2 MB cartridge on
