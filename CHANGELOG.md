@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0-beta.1 - 2026-12-14
 
 - Cartridge packs now run in interpreter-everywhere mode: whenever a
   cartridge pack or non-retail ROM is active, every guest instruction runs

@@ -11,14 +11,19 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$REPO"
 
 SDK="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$LOCALAPPDATA/Android/Sdk}}"
-# LOCALAPPDATA is a Windows path; cygpath turns it into one bash can stat.
-command -v cygpath >/dev/null && SDK="$(cygpath -u "$SDK" 2>/dev/null || printf %s "$SDK")"
+SDK_PROP="$SDK"
+# LOCALAPPDATA is a Windows path; cygpath turns it into one bash can stat, but
+# Gradle on Windows needs the Windows form in local.properties.
+if command -v cygpath >/dev/null; then
+    SDK="$(cygpath -u "$SDK" 2>/dev/null || printf %s "$SDK")"
+    SDK_PROP="$(cygpath -m "$SDK_PROP" 2>/dev/null || printf %s "$SDK_PROP")"
+fi
 [ -d "$SDK" ] || { echo "[build-android] Android SDK not found at '$SDK' (set ANDROID_SDK_ROOT)" >&2; exit 1; }
 
 "$REPO/scripts/fetch-sdl2.sh"
 
 # local.properties is machine-specific, so it is generated rather than tracked.
-printf 'sdk.dir=%s\n' "$SDK" > "$REPO/android/local.properties"
+printf 'sdk.dir=%s\n' "$SDK_PROP" > "$REPO/android/local.properties"
 
 cd "$REPO/android"
 GRADLE="./gradlew"

@@ -127,8 +127,9 @@ def assemble(windows_build, linux_build, android_build, studio_exe, appimage=Non
               'licenses/LICENSE': ROOT/'LICENSE',
               'licenses/SNESRecomp.txt': ROOT/'deps/snesrecomp/LICENSE',
               'licenses/SDL2.txt': ROOT/'deps/SDL2/LICENSE.txt'}
-    documents = ('MATCHDAY_OPTIONS APPIMAGE UPSTREAM_ADAPTATIONS RELEASE_VALIDATION_0_6_0_BETA_1 GAMEPLAY_TWEAKS LOCAL_MULTIPLAYER CAMPAIGN_SAVES CAMPAIGN_CARTRIDGE_FLOW '
+    documents = ('MATCHDAY_OPTIONS APPIMAGE UPSTREAM_ADAPTATIONS RELEASE_VALIDATION_0_6_0_BETA_1 RELEASE_VALIDATION_0_8_0_BETA_1 GAMEPLAY_TWEAKS LOCAL_MULTIPLAYER CAMPAIGN_SAVES CAMPAIGN_CARTRIDGE_FLOW '
                  'PASSWORD_BRIDGE MODDING CONTROLS SUPPORTED_FEATURES ACCEPTANCE_TESTS '
+                 'APPEARANCE_GUIDE '
                  'MATCH_SHORTCUTS ORIGINAL_BUG_FIXES GRAPHICS_SETTINGS GRAPHICS_MATCH_ACCEPTANCE '
                  'TEAM_CHANGES_ACCEPTANCE NETPLAY_DESIGN AUDIO_SYSTEM AUDIO_TIMING_FIX '
                  'GOAL_REPLAY_FIX SHOOTOUT_ACCEPTANCE SUBSTITUTION_FLOW_ACCEPTANCE '
@@ -183,9 +184,12 @@ def assemble(windows_build, linux_build, android_build, studio_exe, appimage=Non
         assets.append(archive_zip(output/f'independent_stadium_example-{tag}.zip', example_files))
     tracked = subprocess.check_output(['git', 'ls-files', '-z', 'mods'], cwd=ROOT).decode().split('\0')
     for manifest, directory in (('liga_mx_expansion.json', 'liga_mx'),
-                                ('world_cup_2026.json', 'world_cup_2026')):
+                                ('world_cup_2026.json', 'world_cup_2026'),
+                                ('european_clubs_2026_27.json', None)):
         files = {path.removeprefix('mods/'): ROOT/path for path in tracked
-                 if path == f'mods/{manifest}' or path.startswith(f'mods/{directory}/')}
+                 if path == f'mods/{manifest}' or
+                    (directory is not None and
+                     path.startswith(f'mods/{directory}/'))}
         if manifest not in files:
             raise ValueError(f'Missing tracked mod manifest: {manifest}')
         assets.append(archive_zip(output/f'{Path(manifest).stem}.zip', files))

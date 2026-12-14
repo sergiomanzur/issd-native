@@ -10,7 +10,7 @@
   "conceptId": "19820",
   "contentBadgeType": 1,
   "contentId": "UP9000-PPSA19820_00-ISSDNATIVEPS5001",
-  "contentVersion": "01.070.000",
+  "contentVersion": "01.080.000",
   "downloadDataSize": 256,
   "gameIntent": {
     "permittedIntents": [
@@ -28,7 +28,7 @@
       "titleName": "ISSD Native"
     }
   },
-  "masterVersion": "01.07",
+  "masterVersion": "01.08",
   "pubtools": {
     "creationDate": "2026-12-14 00:00:00",
     "loudnessSnd0": "-28.00",
