@@ -6,6 +6,8 @@
 # Same reasoning for anything the Linux side sources or executes.
 *.bash    text eol=lf
 Makefile  text eol=lf
+ps5/tooling/prospero-clang18 text eol=lf
+ps5/runtime/libc.prx.sha256   text eol=lf
 
 # Batch files are the mirror image: they need CRLF.
 *.cmd text eol=crlf

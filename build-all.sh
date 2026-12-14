@@ -2,7 +2,7 @@
 #
 # Build every ISSD Native port with one command.
 #
-#   ./build-all.sh                  Windows + Linux + SteamOS
+#   ./build-all.sh                  Windows + Linux + SteamOS + Android + PS5
 #   ./build-all.sh --only linux     just one target
 #   ./build-all.sh --skip steamos   everything except one target
 #   ./build-all.sh --list           show what each target needs
@@ -14,6 +14,8 @@
 #   steamos  Docker, Steam Linux Runtime 3.0    -> dist/steamos
 #            "sniper" SDK (Debian 12, glibc 2.36)
 #   android  Gradle + NDK, arm64-v8a + x86_64   -> dist/android
+#   ps5      WSL + public PS5 SDK, PacBrew SDL2 -> dist/ps5
+#            and PS5 UltraPack (ShadowMount + fPKG)
 #
 # A build that cannot run its target FAILS. It never quietly produces fewer
 # artifacts than asked for: silently skipping a target is how a stale binary
@@ -25,7 +27,7 @@ WSL_DISTRO_DEFAULT="Ubuntu-24.04"
 WSL_DISTRO="${ISSD_WSL_DISTRO:-$WSL_DISTRO_DEFAULT}"
 SNIPER_IMAGE="${ISSD_SNIPER_IMAGE:-registry.gitlab.steamos.cloud/steamrt/sniper/sdk:latest}"
 
-ALL_TARGETS=(windows linux steamos android)
+ALL_TARGETS=(windows linux steamos android ps5)
 TARGETS=("${ALL_TARGETS[@]}")
 
 die()  { printf '\n[build-all] ERROR: %s\n' "$*" >&2; exit 1; }
@@ -50,7 +52,7 @@ done
 
 for t in "${TARGETS[@]}"; do
     case "$t" in
-        windows|linux|steamos|android) ;;
+        windows|linux|steamos|android|ps5) ;;
         *) die "unknown target '$t' (expected: ${ALL_TARGETS[*]})" ;;
     esac
 done
@@ -137,6 +139,28 @@ build_android() {
     note "android -> dist/android"
 }
 
+build_ps5() {
+    rule "ps5"
+    command -v wsl.exe >/dev/null || die "ps5: wsl.exe not found. Install WSL, or --skip ps5"
+    MSYS_NO_PATHCONV=1 wsl.exe -d "$WSL_DISTRO" -- true 2>/dev/null \
+        || die "ps5: WSL distro '$WSL_DISTRO' unavailable (set ISSD_WSL_DISTRO)"
+    wsl_run "$(wslpath_of "$REPO/scripts/build-ps5.sh")" || die "ps5: build failed"
+    local title_id zip pkg
+    title_id=$(python -c 'import json; print(json.load(open("ps5/sce_sys/param.json", encoding="utf-8"))["titleId"])' 2>/dev/null) \
+        || title_id=PPSA19820
+    zip="$REPO/ps5/dist/$title_id.zip"
+    pkg="$REPO/ps5/dist/ISSDNative-PS5.pkg"
+    [ -d "$REPO/ps5/dist/$title_id" ] || die "ps5: title folder was not produced"
+    [ -f "$zip" ] || die "ps5: folder ZIP was not produced"
+    [ -f "$pkg" ] || die "ps5: installable PKG was not produced"
+    rm -rf "$REPO/dist/ps5"
+    mkdir -p "$REPO/dist/ps5"
+    cp -a "$REPO/ps5/dist/$title_id" "$REPO/dist/ps5/"
+    cp -f "$zip" "$pkg" "$REPO/dist/ps5/"
+    (cd "$REPO/dist/ps5" && sha256sum "$title_id.zip" ISSDNative-PS5.pkg > SHA256SUMS)
+    note "ps5 -> dist/ps5 (folder, ZIP and installable fPKG)"
+}
+
 # MSYS_NO_PATHCONV stops Git Bash rewriting container-side absolute paths
 # (-w /src and the script argument) into Windows paths before docker sees them.
 # /c/foo -> C:/foo for Docker volume mounts; identity elsewhere.
@@ -155,6 +179,7 @@ for t in "${TARGETS[@]}"; do
         linux)   build_linux   || FAILED+=(linux) ;;
         steamos) build_steamos || FAILED+=(steamos) ;;
         android) build_android || FAILED+=(android) ;;
+        ps5)     build_ps5     || FAILED+=(ps5) ;;
     esac
 done
 

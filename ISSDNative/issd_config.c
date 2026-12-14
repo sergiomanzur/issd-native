@@ -6,6 +6,9 @@
 #include <errno.h>
 #include <limits.h>
 #include <inttypes.h>
+#ifdef ISSD_PS5
+#include "issd_ps5.h"
+#endif
 
 IssdConfig g_issd_config;
 static char s_default_config_path[1024] = "issd_native.cfg";
@@ -135,6 +138,19 @@ void issd_config_init_defaults(IssdConfig *cfg) {
     cfg->active_mod_packs[0] = 0;
     cfg->hd_texture_packs[0] = 0;
     snprintf(cfg->mods_dir, sizeof(cfg->mods_dir), "%s", "mods");
+
+#ifdef ISSD_PS5
+    /* The PKG bundles the cartridge at /app0/assets/rom and the mod packs at
+     * /app0/assets/mods. The live settings file is under /download0. */
+    cfg->window_width = 1920;
+    cfg->window_height = 1080;
+    cfg->fullscreen = true;
+    cfg->aspect_ratio = ISSD_ASPECT_16_9;
+    cfg->true_widescreen = true;
+    cfg->widescreen_menus = true;
+    snprintf(cfg->rom_path, sizeof(cfg->rom_path), "%s", issd_ps5_rom_path());
+    snprintf(cfg->mods_dir, sizeof(cfg->mods_dir), "%s", issd_ps5_mods_dir());
+#endif
 
     if (issd_config_is_steam_deck()) {
         cfg->aspect_ratio = ISSD_ASPECT_16_10;   /* 1280x800 native */

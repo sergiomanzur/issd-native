@@ -56,6 +56,7 @@ See [graphics settings](docs/GRAPHICS_SETTINGS.md) and [controls](docs/CONTROLS.
 | Android 8.0+ | APK releases, ROM/mod import, touch controls, and overlay navigation. Build targets are `arm64-v8a` and `x86_64`. The new multiplayer changes still need an Android device playtest. |
 | Linux x86-64 | Release archive and CMake preset using system SDL2. Tested under Ubuntu 24.04 with headless startup, custom stadiums and save/load checks. |
 | SteamOS / Steam Deck | Build target using the Steam Linux Runtime 3.0 “sniper” SDK, a launcher script, and Deck-specific first-run settings. |
+| PlayStation 5 | Native PS5 homebrew title (`ps5/`, `PPSA19820`) built with the public PS5 payload SDK, PacBrew SDL2 and PS5 UltraPack. Produces a ShadowMountPlus folder/ZIP and an installable fPKG. Built and statically validated; physical-console playtest is pending. |
 | macOS | No validated port or release package at present. |
 
 Current Windows, Linux, and Android builds succeed; gameplay and controller regression validation was performed on Windows. The SteamOS-specific SDK package was not rebuilt in this verification. Android releases currently use the debug signing configuration for sideload testing.
@@ -220,6 +221,16 @@ bash build-all.sh --only android
 ```
 
 The SteamOS package includes [steamos-run.sh](scripts/steamos-run.sh). Android needs JDK 17, the Android SDK (API 34), NDK `26.2.11394342`, CMake `3.22.1`, and Gradle or the Gradle wrapper. Set `ANDROID_SDK_ROOT` to the SDK location. [build-android.sh](scripts/build-android.sh) fetches the pinned SDL2 sources and assembles the release APK; [the app configuration](android/app/build.gradle) defines its ABIs and signing.
+
+### PlayStation 5
+
+The native PS5 port lives in [ps5/](ps5/README.md) and builds in WSL Ubuntu 24.04 with Clang 18. It downloads the pinned public PS5 payload SDK, PacBrew SDL2/ports and PS5 UltraPack into `ps5/.deps/` after verifying their SHA-256 hashes, then writes a ShadowMountPlus title folder/ZIP and an installable fPKG:
+
+```bash
+./build-all.sh --only ps5
+```
+
+Artifacts are staged in `dist/ps5/`: `PPSA19820/` (copy to `/data/homebrew/PPSA19820`), `PPSA19820.zip`, and `ISSDNative-PS5.pkg` (install via an fPKG installer or ShadowMountPlus). The build embeds the local verified 2 MB cartridge dump for a self-contained personal-use package; set `ISSD_PS5_ALLOW_MISSING_ROM=1` to build without a ROM. See [ps5/README.md](ps5/README.md) for install steps, tool versions and validation scope.
 
 After building Windows and Android for the version in `VERSION`, run
 `python tools/assemble_release.py` to create beta packages and SHA-256 checksums

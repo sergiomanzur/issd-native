@@ -66,6 +66,7 @@ saves/
 !tools/mod_studio/assets/**/*.png
 !android/app/src/main/res/**/*.png
 !android/*.png
+!ps5/sce_sys/*.png
 *.wav
 *.spc
 tier2_*.json
@@ -86,6 +87,12 @@ android/.gradle/
 android/app/build/
 deps/SDL2/
 android/app/.cxx/
+
+# PS5 native build caches and generated runtime shim
+ps5/.deps/
+ps5/build/
+ps5/dist/
+ps5/runtime/libc.prx
 
 # The mod editor is built, not committed: 29 MB of bundled Python, and
 # `python tools/build_mod_studio.py` makes it in one command.

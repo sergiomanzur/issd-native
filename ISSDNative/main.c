@@ -57,6 +57,9 @@
 #include "snes/joypad.h"
 #include "issd_script.h"
 #include "issd_android.h"
+#ifdef ISSD_PS5
+#include "issd_ps5.h"
+#endif
 #include "launcher_picker.h"
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -241,9 +244,9 @@ void issd_request_quit(void) {
 void issd_restart_application(void) {
     char cfg_path[1024];
     issd_config_save(&g_issd_config, ResolveConfigPath(cfg_path, sizeof(cfg_path), NULL));
-#if defined(ISSD_ANDROID) || defined(__ANDROID__)
-    /* On Android, execv("/proc/self/exe") or exit(0) crashes or destroys the JVM/Activity.
-     * Perform an in-process soft reset instead. */
+#if defined(ISSD_ANDROID) || defined(__ANDROID__) || defined(ISSD_PS5)
+    /* On Android and in a native PS5 title, execv("/proc/self/exe") or exit(0)
+     * crashes or destroys the host process. Perform an in-process soft reset. */
     g_restart_requested = true;
     issd_menu_close();
 #elif defined(_WIN32)
@@ -1233,6 +1236,13 @@ static void ApplyDefaultAotBootDenySet(const char *argv0) {
     snprintf(candidate, sizeof(candidate), "recomp/" AOT_BOOT_DENY_NAME);
     if (FileExists(candidate)) found = candidate;
 
+#ifdef ISSD_PS5
+    if (!found) {
+        snprintf(candidate, sizeof(candidate), "/app0/" AOT_BOOT_DENY_NAME);
+        if (FileExists(candidate)) found = candidate;
+    }
+#endif
+
 #ifdef _WIN32
     char exe_path[1024];
     if (!found && GetModuleFileNameA(NULL, exe_path, sizeof(exe_path))) {
@@ -1287,6 +1297,12 @@ static bool FileExists(const char *path) {
 static void BuildDefaultConfigPath(char *out, size_t out_size) {
     if (!out || out_size == 0) return;
     out[0] = '\0';
+#ifdef ISSD_PS5
+    /* /download0 is the sandbox's persistent writable title directory. */
+    mkdir(issd_ps5_data_dir(), 0755);
+    snprintf(out, out_size, "%s/issd_native.cfg", issd_ps5_data_dir());
+    return;
+#endif
 #ifdef ISSD_ANDROID
     /* App-private external storage: no runtime permission needed, and the
      * user can still reach it over USB to drop in a ROM. */
@@ -1358,7 +1374,13 @@ static const char *ResolveConfigPath(char *out, size_t out_size, const char *cli
 static bool PromptForRomFile(char *out, size_t out_size) {
     if (!out || out_size == 0) return false;
     out[0] = '\0';
-#ifdef ISSD_ANDROID
+#ifdef ISSD_PS5
+    if (FileExists(issd_ps5_rom_path())) {
+        snprintf(out, out_size, "%s", issd_ps5_rom_path());
+        return true;
+    }
+    return false;
+#elif defined(ISSD_ANDROID)
     /* Android has no file dialog callable directly from C.
      * First check if a cartridge image already exists in external directory. */
     if (issd_android_find_rom(out, out_size)) {
@@ -1774,10 +1796,13 @@ static void ToggleFullscreen(void) {
 
 static void IssdBlockKeyboard(void) {
     const Uint8 *state = SDL_GetKeyboardState(NULL);
-    for (int i = 0; i < SDL_NUM_SCANCODES; i++) s_keyboard_blocked[i] = state[i] != 0;
+    for (int i = 0; i < SDL_NUM_SCANCODES; i++) s_keyboard_blocked[i] = state && state[i] != 0;
 }
 
-static const char *IssdKeyLabel(int scan) { return SDL_GetScancodeName((SDL_Scancode)scan); }
+static const char *IssdKeyLabel(int scan) {
+    const char *name = SDL_GetScancodeName((SDL_Scancode)scan);
+    return name ? name : "?";
+}
 
 static void IssdResetMenuInput(void) {
     issd_input_block_held();
@@ -1789,6 +1814,7 @@ static void IssdResetMenuInput(void) {
 
 static uint16_t IssdKeyboardRead(void) {
     const Uint8 *state = SDL_GetKeyboardState(NULL);
+    if (!state) return 0;
     int keys[12] = { g_issd_config.key_p1_b, g_issd_config.key_p1_y,
         g_issd_config.key_p1_select, g_issd_config.key_p1_start,
         g_issd_config.key_p1_up, g_issd_config.key_p1_down,
@@ -2043,10 +2069,10 @@ static void ProcessInputEvent(const SDL_Event *ev) {
             } else if (code >= SDL_SCANCODE_1 && code <= SDL_SCANCODE_8) {
                 int slot = code - SDL_SCANCODE_1;
                 const Uint8 *keys = SDL_GetKeyboardState(NULL);
-                if (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT]) {
+                if (keys && (keys[SDL_SCANCODE_LSHIFT] || keys[SDL_SCANCODE_RSHIFT])) {
                     bool saved = issd_save_to_slot(slot, NULL);
                     issd_menu_notify(saved ? "State saved" : issd_save_error(), 180);
-                } else if (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL]) {
+                } else if (keys && (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL])) {
                     if (issd_save_is_legacy(slot)) {
                         issd_menu_open();
                         g_overlay_menu.current_item = 10; /* Load State */
@@ -2375,6 +2401,12 @@ int main(int argc, char **argv) {
 #ifdef ISSD_ANDROID
     mods_dir = issd_android_mods_dir();
 #endif
+#ifdef ISSD_PS5
+    if (!(cli_mods_dir && cli_mods_dir[0])) {
+        snprintf(g_issd_config.mods_dir, sizeof(g_issd_config.mods_dir), "%s", issd_ps5_mods_dir());
+        mods_dir = issd_ps5_mods_dir();
+    }
+#endif
     issd_mod_scan_and_load(mods_dir);
     /* Replacement background tiles. The command line wins over the saved
      * setting so a pack can be tried without committing to it, and the
@@ -2415,6 +2447,9 @@ int main(int argc, char **argv) {
     bool use_launcher=!g_headless&&!cli_no_launcher&&(g_target_frames<0||launcher_capture||launcher_actions)&&!g_script_path;
     if(cli_rom_path&&cli_rom_path[0])snprintf(rom_path_buffer,sizeof rom_path_buffer,"%s",cli_rom_path);
     else if(g_issd_config.rom_path[0])snprintf(rom_path_buffer,sizeof rom_path_buffer,"%s",g_issd_config.rom_path);
+#ifdef ISSD_PS5
+    else if(FileExists(issd_ps5_rom_path()))snprintf(rom_path_buffer,sizeof rom_path_buffer,"%s",issd_ps5_rom_path());
+#endif
     else if(FileExists(DEFAULT_ROM_PATH))snprintf(rom_path_buffer,sizeof rom_path_buffer,"%s",DEFAULT_ROM_PATH);
 #ifdef ISSD_ANDROID
     else issd_android_find_rom(rom_path_buffer,sizeof rom_path_buffer);
@@ -2587,10 +2622,21 @@ int main(int argc, char **argv) {
         issd_menu_notify(summary, 300);
     }
 
+#ifdef ISSD_PS5
+    if (SDL_Init(SDL_INIT_TIMER | SDL_INIT_EVENTS) != 0) {
+        fprintf(stderr, "[ERROR] SDL_Init failed: %s\n", SDL_GetError());
+        return 1;
+    }
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+        fprintf(stderr, "[Audio] SDL_INIT_AUDIO failed: %s\n", SDL_GetError());
+    if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
+        fprintf(stderr, "[Input] SDL_INIT_GAMECONTROLLER failed: %s\n", SDL_GetError());
+#else
     if (SDL_Init(SDL_INIT_AUDIO | SDL_INIT_TIMER | SDL_INIT_EVENTS | SDL_INIT_GAMECONTROLLER) != 0) {
         fprintf(stderr, "[ERROR] SDL_Init failed: %s\n", SDL_GetError());
         return 1;
     }
+#endif
 
     if (!g_headless && !launcher_started) issd_input_init();
 
@@ -2663,27 +2709,36 @@ int main(int argc, char **argv) {
 
         int win_w = (g_issd_config.window_width > 0) ? g_issd_config.window_width : DEFAULT_WINDOW_WIDTH;
         int win_h = (g_issd_config.window_height > 0) ? g_issd_config.window_height : DEFAULT_WINDOW_HEIGHT;
-#ifndef ISSD_ANDROID
+#if !defined(ISSD_ANDROID) && !defined(ISSD_PS5)
         issd_video_output_dimensions(g_issd_config.output_resolution,win_w,win_h,&win_w,&win_h);
 #endif
 
-#ifndef ISSD_ANDROID
+#if !defined(ISSD_ANDROID) && !defined(ISSD_PS5)
         if(g_window) {
             SDL_SetWindowFullscreen(g_window, g_issd_config.fullscreen ? SDL_WINDOW_FULLSCREEN_DESKTOP : 0);
             if(!g_issd_config.fullscreen) SDL_SetWindowSize(g_window,win_w,win_h);
         }
 #endif
+#ifdef ISSD_PS5
+        if(!g_window) g_window = issd_ps5_create_window(
+            "ISSD Native - International Superstar Soccer Deluxe",
+            win_w, win_h, win_flags);
+#else
         if(!g_window) g_window = SDL_CreateWindow(
             "ISSD Native — International Superstar Soccer Deluxe",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
             win_w, win_h,
             win_flags
         );
+#endif
         if (!g_window) {
             fprintf(stderr, "[ERROR] SDL_CreateWindow failed: %s\n", SDL_GetError());
             return 1;
         }
 
+#ifdef ISSD_PS5
+        if(!renderer) renderer = issd_ps5_create_renderer(g_window);
+#else
         Uint32 ren_flags = SDL_RENDERER_ACCELERATED;
         if (g_issd_config.vsync) {
             ren_flags |= SDL_RENDERER_PRESENTVSYNC;
@@ -2693,6 +2748,7 @@ int main(int argc, char **argv) {
         if (!renderer) {
             renderer = SDL_CreateRenderer(g_window, -1, 0);
         }
+#endif
 
         if (!renderer) Die(SDL_GetError());
         g_renderer=renderer;
@@ -2816,6 +2872,10 @@ int main(int argc, char **argv) {
             renderer_resets++;
         }
         if (renderer && applied_vsync != (int)g_issd_config.vsync) {
+#ifdef ISSD_PS5
+            /* The PS5 software renderer has no configurable VSync. */
+            applied_vsync = g_issd_config.vsync;
+#else
             if (SDL_RenderSetVSync(renderer, g_issd_config.vsync ? 1 : 0) != 0) {
                 SDL_RendererInfo info;
                 SDL_GetRendererInfo(renderer, &info);
@@ -2824,6 +2884,7 @@ int main(int argc, char **argv) {
                 issd_config_save(&g_issd_config, NULL);
             }
             applied_vsync = g_issd_config.vsync;
+#endif
         }
         IssdRefreshSaveContext();
         /* Native SPC hardware is reset and advanced internally during return.
@@ -2841,7 +2902,7 @@ int main(int argc, char **argv) {
         int cur_render_w = SNES_WIDTH + 2 * cur_ws_extra;
         int cur_render_h = SNES_HEIGHT;
 
-#ifndef ISSD_ANDROID
+#if !defined(ISSD_ANDROID) && !defined(ISSD_PS5)
         if (g_window && (applied_output!=g_issd_config.output_resolution ||
                           applied_fullscreen!=g_issd_config.fullscreen)) {
             if (!g_issd_config.fullscreen) {
@@ -3288,7 +3349,11 @@ int main(int argc, char **argv) {
                     }
                 }
                 uint64_t present_cpu_end = g_graphics_report_path ? SDL_GetPerformanceCounter() : 0;
+#ifdef ISSD_PS5
+                issd_ps5_present(g_window, renderer);
+#else
                 SDL_RenderPresent(renderer);
+#endif
                 last_present_time = SDL_GetPerformanceCounter();
                 if (g_graphics_report_path) {
                     uint64_t elapsed=last_present_time-present_begin;

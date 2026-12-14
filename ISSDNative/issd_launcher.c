@@ -4,6 +4,9 @@
 #include "issd_launcher.h"
 #include "issd_menu.h"
 #include "issd_android.h"
+#ifdef ISSD_PS5
+#include "issd_ps5.h"
+#endif
 #include "issd_mod.h"
 #include "issd_hd.h"
 #include "issd_input.h"
@@ -227,6 +230,17 @@ static void click(Launcher*l,SDL_Window*w,int x,int y){int ww,wh,ow,oh;SDL_GetWi
         if(row<rows(l)){l->focus=row;activate(l);}}
 }
 int issd_launcher_run(IssdConfig*cfg,char*rom,size_t cap,SDL_Window**window,SDL_Renderer**renderer,const char*capture,const char*actions){
+#ifdef ISSD_PS5
+    if(SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_TIMER))return -1;
+    if(SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER))
+        fprintf(stderr,"[Launcher] SDL_INIT_GAMECONTROLLER failed: %s\n",SDL_GetError());
+    if(!*window)*window=issd_ps5_create_window("ISSD Native - Matchday",
+        cfg->window_width>0?cfg->window_width:1920,cfg->window_height>0?cfg->window_height:1080,
+        SDL_WINDOW_RESIZABLE);
+    if(!*window)return -1;
+    if(!*renderer)*renderer=issd_ps5_create_renderer(*window);
+    if(!*renderer)return -1;
+#else
     if(SDL_InitSubSystem(SDL_INIT_VIDEO|SDL_INIT_EVENTS|SDL_INIT_GAMECONTROLLER|SDL_INIT_TIMER))return -1;
     if(!*window)*window=SDL_CreateWindow("ISSD Native - Matchday",SDL_WINDOWPOS_CENTERED,SDL_WINDOWPOS_CENTERED,
         cfg->window_width>0?cfg->window_width:1280,cfg->window_height>0?cfg->window_height:800,SDL_WINDOW_RESIZABLE|SDL_WINDOW_ALLOW_HIGHDPI);
@@ -234,12 +248,16 @@ int issd_launcher_run(IssdConfig*cfg,char*rom,size_t cap,SDL_Window**window,SDL_
     if(!*renderer)*renderer=SDL_CreateRenderer(*window,-1,SDL_RENDERER_ACCELERATED|SDL_RENDERER_PRESENTVSYNC);
     if(!*renderer)*renderer=SDL_CreateRenderer(*window,-1,SDL_RENDERER_SOFTWARE);
     if(!*renderer)return -1;
+#endif
     Launcher*l=calloc(1,sizeof *l);if(!l)return -1;l->cfg=cfg;l->rom=rom;l->capacity=cap;l->renderer=*renderer;
     l->valid=issd_launcher_rom_ok(rom,l->status,sizeof l->status);
     if(l->valid)snprintf(l->status,sizeof l->status,"Cartridge verified. Ready for kickoff.");
     const char*home=getenv("HOME");
 #ifdef _WIN32
     home=getenv("USERPROFILE");
+#endif
+#ifdef ISSD_PS5
+    home=issd_ps5_home_dir();
 #endif
     snprintf(l->folder,sizeof l->folder,"%s",home?home:".");
     for(char*p=l->folder;*p;p++)if(*p=='\\')*p='/';
@@ -280,15 +298,22 @@ int issd_launcher_run(IssdConfig*cfg,char*rom,size_t cap,SDL_Window**window,SDL_
         Uint32 now=SDL_GetTicks();if(direction&&(direction!=held||(Sint32)(now-repeat_at)>=0)){
             action(l,direction<0?"UP":"DOWN");repeat_at=now+(direction!=held?330:120);}held=direction;
         if(script){char command[80];if(fgets(command,sizeof command,script)){command[strcspn(command,"\r\n")]=0;action(l,command);}else if(!capture)l->done=true;}
+#ifndef ISSD_PS5
         if(!capture&&((SDL_GetWindowFlags(*window)&SDL_WINDOW_FULLSCREEN_DESKTOP)!=0)!=cfg->fullscreen)
             SDL_SetWindowFullscreen(*window,cfg->fullscreen?SDL_WINDOW_FULLSCREEN_DESKTOP:0);
+#endif
         draw(l,*window);
         if(capture&&(!script||feof(script))){int w,h;SDL_GetRendererOutputSize(*renderer,&w,&h);
             SDL_Surface*surface=SDL_CreateRGBSurfaceWithFormat(0,w,h,32,SDL_PIXELFORMAT_ARGB8888);
             if(!surface||SDL_RenderReadPixels(*renderer,NULL,SDL_PIXELFORMAT_ARGB8888,surface->pixels,surface->pitch)||SDL_SaveBMP(surface,capture)){
                 if(surface)SDL_FreeSurface(surface);if(script)fclose(script);free(l);return -1;}
             SDL_FreeSurface(surface);l->done=true;}
-        SDL_RenderPresent(*renderer);SDL_Delay(8);
+#ifdef ISSD_PS5
+        issd_ps5_present(*window,*renderer);
+#else
+        SDL_RenderPresent(*renderer);
+#endif
+        SDL_Delay(8);
     }
     if(script)fclose(script);
     int result=l->play?1:0;

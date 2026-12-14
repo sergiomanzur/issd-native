@@ -26,6 +26,16 @@
 #include <unistd.h>
 #endif
 
+/* The PS5 sysroot's minimal <sys/stat.h> omits the raw S_IF* macros even
+ * though stat() fills st_mode and S_ISDIR is available. Supply the POSIX
+ * values when a host header does not. */
+#ifndef S_IFMT
+#define S_IFMT 0170000
+#endif
+#ifndef S_IFDIR
+#define S_IFDIR 0040000
+#endif
+
 extern uint8_t g_ram[0x20000];
 
 #define SAVE_MAGIC 0x44535349 /* 'ISSD' */
@@ -57,6 +67,10 @@ static const char *GetSavesDir(char *buf, size_t size) {
         snprintf(buf, size, "%s", s_directory);
         return buf;
     }
+#ifdef ISSD_PS5
+    snprintf(buf, size, "/download0/saves");
+    return buf;
+#endif
 #ifdef ISSD_ANDROID
     const char *internal = issd_android_internal_dir();
     if (internal && internal[0]) {

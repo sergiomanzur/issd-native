@@ -66,4 +66,5 @@ set(ISSD_GAME_SOURCES
     "${ISSD_ROOT}/ISSDNative/issd_input.c"
     "${ISSD_ROOT}/ISSDNative/issd_script.c"
     "${ISSD_ROOT}/ISSDNative/issd_android.c"
+    "${ISSD_ROOT}/ISSDNative/issd_ps5.c"
 )

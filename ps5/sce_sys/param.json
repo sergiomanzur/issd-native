@@ -1,0 +1,41 @@
+{
+  "ageLevel": {
+    "default": 0
+  },
+  "applicationCategoryType": 0,
+  "applicationDrmType": "free",
+  "attribute": 1644167168,
+  "attribute2": 0,
+  "attribute3": 1048576,
+  "conceptId": "19820",
+  "contentBadgeType": 1,
+  "contentId": "UP9000-PPSA19820_00-ISSDNATIVEPS5001",
+  "contentVersion": "01.070.000",
+  "downloadDataSize": 256,
+  "gameIntent": {
+    "permittedIntents": [
+      {
+        "intentType": "launchActivity"
+      }
+    ]
+  },
+  "kernel": {
+    "flexibleMemorySize": 268435456
+  },
+  "localizedParameters": {
+    "defaultLanguage": "en-US",
+    "en-US": {
+      "titleName": "ISSD Native"
+    }
+  },
+  "masterVersion": "01.07",
+  "pubtools": {
+    "creationDate": "2026-12-14 00:00:00",
+    "loudnessSnd0": "-28.00",
+    "toolVersion": "2.00"
+  },
+  "requiredSystemSoftwareVersion": "0x0000000000000000",
+  "sdkVersion": "0x0000000000000000",
+  "titleId": "PPSA19820",
+  "versionFileUri": ""
+}
