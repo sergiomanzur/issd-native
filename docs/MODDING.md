@@ -1278,8 +1278,10 @@ the file on disk is never modified.
 
 There are two ways to carry the replacement, and a pack names exactly one:
 
-- an **image**, a complete headerless 2 MB `.sfc` beside the pack; or
-- a **patch**, an `.ips` applied at load time to your own retail cartridge.
+- an **image**, a `.sfc` or `.smc` ROM beside the pack (32 KB to 8 MB; a
+  512-byte copier header is stripped automatically); or
+- a **patch**, an `.ips` (including expanded ROMs up to 8 MB) or `.bps` (BPS v1
+  with CRC-32 verification) applied at load time to your own retail cartridge.
   The patch holds only the differences, so this is the shape to share: it
   contains no ROM content and works with any dump that passes the launcher's
   existing verification.
@@ -1310,7 +1312,7 @@ author did not intend.
 ### Making one with the converter
 
 `tools/convert_rom_hack.py` builds the pack, the patch and a compatibility
-report from a hack image or an existing IPS:
+report from a hack image, IPS patch or BPS patch:
 
 ```sh
 python tools/convert_rom_hack.py --rom "World Cup 2026.sfc" \
@@ -1318,27 +1320,34 @@ python tools/convert_rom_hack.py --rom "World Cup 2026.sfc" \
 
 python tools/convert_rom_hack.py --ips world_cup_2026.ips \
   --name "World Cup 2026"
+
+python tools/convert_rom_hack.py --bps world_cup_2026.bps \
+  --name "World Cup 2026"
+
+python tools/convert_rom_hack.py --patch world_cup_2026.bps \
+  --name "World Cup 2026"
 ```
 
-`--base` names the retail cartridge to diff against (and, in `--ips` mode, to
-apply the patch to). Without it, the tool looks for
+`--patch` accepts either an IPS or BPS patch and detects the format from its
+header. `--base` names the retail cartridge to diff against (and, in
+`--ips`/`--bps`/`--patch` mode, to apply the patch to). Without it, the tool looks for
 `International Superstar Soccer Deluxe (USA).sfc` in the current directory and
 verifies its hash; a missing or wrong file is a clear error, never a guess.
-`--rom` re-emits an IPS from the difference, so a full hack image becomes a
-small patch; a 512-byte copier header on the input is dropped first. The output
-is `mods/<slug>.json`, `mods/<slug>/<slug>.ips` and
+`--rom` re-emits an IPS from the difference (including expanded ROMs up to
+8 MB), so a full hack image becomes a small patch; a 512-byte copier header on
+the input is dropped first. `--bps` preserves the BPS v1 patch directly. The
+output is `mods/<slug>.json`, `mods/<slug>/<slug>.ips` (or `.bps`) and
 `mods/<slug>/REPORT.md`. The JSON passes `tools/validate_mod.py` as written.
 
 ### What the loader enforces
 
-A full-image pack must be exactly 2,097,152 bytes and headerless; a
-copier-headered `.sfc` is refused, so drop the 512-byte prefix first. (The
-converter does that for a hack input.) The retail cartridge you supply may be
-either shape: 2,097,664 bytes is normalized as a 512-byte copier header on top
-of the image, and anything that is neither size is refused. The mapping byte at
-file `0x7FD5` must say LoROM (bit 0 clear) and the cartridge type at `0x7FD6`
-must be `0x00` (ROM-only, no coprocessor). Expansion is not supported: a patch
-that writes at or past 2 MB, or ends before the full image, is refused.
+The loader accepts full images (`.sfc`/`.smc`, copier headers auto-stripped)
+and patches (`.ips` with optional expansion or `.bps`) producing a SNES ROM
+from 32 KB up to 8 MB, in **LoROM**, **HiROM**, or **ExHiROM** layout, with
+**ROM-only (`0x00`)**, **battery SRAM (`0x01`/`0x02`)**, or runtime-supported
+coprocessors (SuperFX, SA-1, S-DD1, Cx4). Images over 8 MB, missing a valid
+SNES header, or claiming an unmodelled coprocessor are refused with a clear
+reason.
 
 A patch is applied to a retained, immutable copy of your retail cartridge, and
 only after that base hashes to the retail SHA-256. The check runs on every path,
@@ -1371,29 +1380,26 @@ therefore replace the hack's squads and shapes there, byte for byte. That is
 what the stack means: the regular pack is applied later, and its author has to
 know which bytes it will claim.
 
-### The honest limits
+### Full ROM hack execution (interpreter-everywhere mode)
 
-The engine is a hybrid. Boot code, NMI and the routines deny-listed in
-`recomp/aot_boot_deny.txt` run **interpreted from the cartridge bytes**, so a
-hack's changes there take effect. Everything else runs precompiled C, with the
-code and its immediates already baked in. Two consequences follow:
+Whenever a cartridge pack (or non-retail ROM) is active, ISSD Native
+automatically switches to **interpreter-everywhere mode**:
 
-- **Changed code outside those paths is ignored.** A rebuilt routine that the
-  recompiler captured as C is not read from the cartridge any more.
-- **Relocated data is still read from its original addresses.** Moving a table
-  and retargeting a pointer does not move where the compiled engine looks.
+- **Every instruction runs from the substituted cartridge bytes** — precompiled
+  retail AOT bounces are disabled, so modified game code, custom routines,
+  altered vectors (RESET/NMI/IRQ), and relocated data tables all execute
+  faithfully.
+- **Expanded ROMs, LoROM/HiROM/ExHiROM and battery SRAM work** up to 8 MB, with
+  automatic hardware power-of-two mirroring for 2.5 MB / 3 MB / 6 MB hacks.
+- **Retail-PC hooks automatically step aside** (AI tweaks, retail bug fixes,
+  running-animation VRAM patches, independent stadium opcode hooks) so they
+  never corrupt a hack's registers, stack, or WRAM.
+- **Switching back to vanilla** (or regular JSON roster/stadium packs on top of
+  the retail ROM) cleanly restores full AOT native speed on **SAVE & RESTART**.
 
-So **data-preserving hacks work**: same layout, new roster bytes, kits,
-palettes, names, graphics, title screens. **Engine rewrites do not**, and the
-converter cannot make them. This is the ceiling, not a bug to work around.
-
-The converter's `REPORT.md` is the honesty contract. Before you install
-anything, it lists every changed region and classifies it as **known data**
-(honored by the runtime), **interpreted** (live: boot, NMI and deny-listed PCs),
-or **not guaranteed** (precompiled or unknown, including relocated data). It
-also reports cartridge-header changes explicitly. The classification is
-best-effort by file offset; a report that says most of a hack is "not
-guaranteed" is telling you the truth about an engine rewrite.
+The converter's `REPORT.md` summarizes every modified region (boot/NMI, known
+ISSD tables, modified code / relocated / expanded areas, cartridge header, and
+free-space overlap with regular JSON packs).
 
 ### Saves are scoped to the cartridge image
 
@@ -1419,10 +1425,10 @@ expected and non-fatal.
 
 Being straight about the ceiling saves everyone time.
 
-- **Changing the engine's own code.** Only boot, NMI and deny-listed routines
-  run from cartridge bytes; the rest is precompiled, so a cartridge pack can
-  change data but not rewrite a compiled routine or relocate a table the
-  compiled code addresses. Section 10a explains why.
+- **Changing the engine's own code from a JSON-only pack.** Regular JSON packs
+  edit tables; to modify game code, relocate tables, or expand the ROM, use a
+  **cartridge pack** (section 10a), which runs the full cartridge in
+  interpreter-everywhere mode.
 - **More than six added teams.** The seventh group has six cells and that
   is what there is. Past 42 the grid itself would have to grow.
 - **Keeping an all-star side *and* adding a team in its cell.** A cell is

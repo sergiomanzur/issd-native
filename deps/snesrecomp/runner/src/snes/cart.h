@@ -42,6 +42,7 @@ struct Cart {
 #define CART_DSP1_HIROM   6
 #define CART_SA1          7
 #define CART_SDD1 8
+#define CART_EXHIROM      9
 
 static inline bool cart_has_sa1(const Cart *cart) {
   return cart && cart->type == CART_SA1 && cart->sa1;

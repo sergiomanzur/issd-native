@@ -24,6 +24,8 @@ static struct { void *ppu,*cart; } test_snes, *g_snes=&test_snes;
 static uint8_t *g_rom_data;
 static size_t g_rom_size;
 static bool profiles,stadium_trace;
+static bool g_cartridge_hack_mode;
+static void IssdUpdateCartridgeExecutionMode(void) {}
 static unsigned scene_calls,transfer_calls,trace_calls;
 static bool issd_stadium_has_profiles(void) { return profiles; }
 static bool issd_stadium_trace_enabled(void) { return stadium_trace; }

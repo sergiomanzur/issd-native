@@ -175,7 +175,7 @@ static void test_ips_apply(void) {
     assert(out[0] == retail[0] &&
            out[ISSD_RETAIL_SIZE - 1] == retail[ISSD_RETAIL_SIZE - 1]);
 
-    /* Missing PATCH signature. */
+    /* Missing PATCH/BPS1 signature. */
     Patch bad = p;
     bad.bytes[0] = 'X';
     why[0] = 0;
@@ -194,7 +194,7 @@ static void test_ips_apply(void) {
         assert(strstr(why, "signature") == NULL);
     }
 
-    /* A record at the image boundary would expand the cartridge. */
+    /* A record past the caller's fixed buffer is refused cleanly. */
     ips_begin(&p);
     ips_record(&p, ISSD_RETAIL_SIZE, "X", 1);
     ips_eof(&p);
@@ -203,7 +203,7 @@ static void test_ips_apply(void) {
                                        why, sizeof why));
     assert(strstr(why, "outside") != NULL);
 
-    /* A record that starts inside but runs past the end is also refused. */
+    /* A record that starts inside but runs past the buffer is also refused. */
     ips_begin(&p);
     ips_record(&p, ISSD_RETAIL_SIZE - 1, "XY", 2);
     ips_eof(&p);
@@ -212,15 +212,31 @@ static void test_ips_apply(void) {
                                        why, sizeof why));
     assert(strstr(why, "outside") != NULL);
 
-    /* IPS truncation extension: three bytes after EOF mean "cut the file
-     * here", which would leave a short cartridge. Refused, with a warning. */
+    /* With issd_cartridge_apply_patch_alloc, IPS expansion up to 8 MB works! */
+    {
+        ips_begin(&p);
+        ips_record(&p, ISSD_RETAIL_SIZE + 0x1000, "EXPAND", 6);
+        ips_eof(&p);
+        uint8_t *exp = NULL;
+        size_t exp_size = 0;
+        why[0] = 0;
+        assert(issd_cartridge_apply_patch_alloc(p.bytes, p.len, &exp, &exp_size,
+                                                why, sizeof why));
+        assert(exp != NULL && exp_size == (size_t)ISSD_RETAIL_SIZE + 0x1006u);
+        assert(memcmp(exp + ISSD_RETAIL_SIZE + 0x1000, "EXPAND", 6) == 0);
+        assert(exp[ISSD_RETAIL_SIZE] == 0);
+        assert(memcmp(exp, retail, 16) == 0);
+        free(exp);
+    }
+
+    /* IPS truncation below the 32 KB minimum is refused. */
     ips_begin(&p);
     ips_eof(&p);
     put_be24(&p, 0x001E84);
     why[0] = 0;
     assert(!issd_cartridge_apply_patch(p.bytes, p.len, out, sizeof out,
                                        why, sizeof why));
-    assert(strstr(why, "truncat") != NULL);
+    assert(strstr(why, "truncat") != NULL || strstr(why, "outside") != NULL);
 
     /* A literal record whose payload stops early. */
     ips_begin(&p);
@@ -370,27 +386,46 @@ static void test_image_validation(void) {
     image[0x7FD6] = 0x00;
     assert(issd_cartridge_validate_image(image, sizeof image, why, sizeof why));
 
-    /* HiROM sets bit 0 of the mapping byte. */
+    /* LoROM with battery SRAM (0x02) is accepted. */
+    image[0x7FD6] = 0x02;
+    assert(issd_cartridge_validate_image(image, sizeof image, why, sizeof why));
+
+    /* A proper HiROM header at 0xFFC0 (mapping 0x31, SRAM 0x02) is accepted. */
+    memset(image, 0, sizeof image);
+    image[0xFFD5] = 0x31;
+    image[0xFFD6] = 0x02;
+    image[0xFFFC] = 0x00;
+    image[0xFFFD] = 0x80;
+    assert(issd_cartridge_validate_image(image, sizeof image, why, sizeof why));
+
+    /* Corrupt header: LoROM slot claims HiROM (0x31) with no valid HiROM header. */
+    memset(image, 0, sizeof image);
     image[0x7FD5] = 0x31;
     why[0] = 0;
     assert(!issd_cartridge_validate_image(image, sizeof image, why, sizeof why));
-    assert(strstr(why, "HiROM") != NULL);
+    assert(strstr(why, "header") != NULL);
 
-    /* Anything but 0x00 claims a coprocessor. */
+    /* Unmodelled coprocessor (e.g. 0xF5) is refused with a clear reason. */
+    memset(image, 0, sizeof image);
     image[0x7FD5] = 0x30;
-    image[0x7FD6] = 0x02;
+    image[0x7FD6] = 0xF5;
     why[0] = 0;
     assert(!issd_cartridge_validate_image(image, sizeof image, why, sizeof why));
     assert(strstr(why, "coprocessor") != NULL);
 
-    /* Only a headerless 2 MB image is accepted here; stash normalizes the
-     * copier-header shape, validation never does. */
+    /* Expanded 3 MB LoROM image is accepted; < 32 KB and > 8 MB are refused. */
+    uint8_t *expanded = calloc(1, 3u * 1024u * 1024u);
+    assert(expanded != NULL);
+    expanded[0x7FD5] = 0x30;
+    expanded[0x7FD6] = 0x02;
+    assert(issd_cartridge_validate_image(expanded, 3u * 1024u * 1024u, why, sizeof why));
+    free(expanded);
+
+    /* An unstripped copier-headered size or too-small buffer is refused here. */
     why[0] = 0;
-    assert(!issd_cartridge_validate_image(image, sizeof image - 1,
-                                          why, sizeof why));
-    assert(strstr(why, "2,097,152") != NULL);
-    assert(!issd_cartridge_validate_image(NULL, sizeof image,
-                                          why, sizeof why));
+    assert(!issd_cartridge_validate_image(image, 1024, why, sizeof why));
+    assert(why[0] != 0);
+    assert(!issd_cartridge_validate_image(NULL, sizeof image, why, sizeof why));
 
     free(retail);
 }
@@ -916,20 +951,45 @@ static void test_select_base(void) {
     assert(again == work && changed && size == ISSD_RETAIL_SIZE);
     assert(why[0] != 0 && strstr(why, "sha256") != NULL);
 
-    /* An image the engine cannot run is refused before the hash matters. The
-     * refusal refreshes and returns the retail work copy, so it is a change:
-     * the refresh discarded whatever the previous reapply wrote there. */
-    static uint8_t hirom[ISSD_RETAIL_SIZE];
-    memcpy(hirom, image, sizeof hirom);
-    hirom[0x7FD5] = 0x31;
-    char hirom_path[600];
-    snprintf(hirom_path, sizeof hirom_path, "%s/hirom.sfc", g_scratch);
-    assert(write_bytes(hirom_path, hirom, sizeof hirom));
-    again = issd_cartridge_select_base(hirom_path, false, "", &size, &changed,
+    /* An image with an unsupported coprocessor is refused before the hash
+     * matters. The refusal refreshes and returns the retail work copy. */
+    static uint8_t bad_coproc[ISSD_RETAIL_SIZE];
+    memcpy(bad_coproc, image, sizeof bad_coproc);
+    bad_coproc[0x7FD6] = 0xF5;
+    char bad_path[600];
+    snprintf(bad_path, sizeof bad_path, "%s/bad_coproc.sfc", g_scratch);
+    assert(write_bytes(bad_path, bad_coproc, sizeof bad_coproc));
+    again = issd_cartridge_select_base(bad_path, false, "", &size, &changed,
                                        why, sizeof why);
     assert(again == work && size == ISSD_RETAIL_SIZE);
+    assert(!issd_cartridge_is_active());
     assert(changed && "a refreshed retail work copy must be re-applied");
-    assert(why[0] != 0 && strstr(why, "HiROM") != NULL);
+    assert(why[0] != 0 && strstr(why, "coprocessor") != NULL);
+
+    /* Expanded 3 MB image (with a 512-byte copier header!) is normalized and
+     * cached with its true 3 MB size on repeated select_base calls. */
+    {
+        const size_t exp_rom = 3u * 1024u * 1024u;
+        uint8_t *smc = calloc(1, exp_rom + COPIER_HEADER);
+        assert(smc != NULL);
+        smc[COPIER_HEADER + 0x7FD5] = 0x30;
+        smc[COPIER_HEADER + 0x7FD6] = 0x02;
+        smc[COPIER_HEADER + 0x250000] = 0xAB;
+        char smc_path[600];
+        snprintf(smc_path, sizeof smc_path, "%s/expanded.smc", g_scratch);
+        assert(write_bytes(smc_path, smc, exp_rom + COPIER_HEADER));
+        free(smc);
+
+        const uint8_t *sel = issd_cartridge_select_base(
+            smc_path, false, "", &size, &changed, why, sizeof why);
+        assert(sel != NULL && changed && why[0] == 0);
+        assert(issd_cartridge_is_active());
+        assert(size == exp_rom && sel[0x250000] == 0xAB);
+
+        const uint8_t *cached = issd_cartridge_select_base(
+            smc_path, false, "", &size, &changed, why, sizeof why);
+        assert(cached == sel && !changed && size == exp_rom);
+    }
 
     /* The matching hash is accepted. */
     char digest[65];
@@ -982,12 +1042,103 @@ static void test_select_base(void) {
     free(retail);
 }
 
+static uint32_t test_crc32(const uint8_t *data, size_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < len; i++) {
+        crc ^= data[i];
+        for (int b = 0; b < 8; b++)
+            crc = (crc >> 1) ^ (0xEDB88320u & (uint32_t)-(int32_t)(crc & 1u));
+    }
+    return ~crc;
+}
+
+static void bps_put_vlq(uint8_t *buf, size_t *len, size_t cap, uint64_t val) {
+    for (;;) {
+        uint8_t x = (uint8_t)(val & 0x7Fu);
+        val >>= 7;
+        assert(*len < cap);
+        if (val == 0) {
+            buf[(*len)++] = (uint8_t)(x | 0x80u);
+            return;
+        }
+        buf[(*len)++] = x;
+        val -= 1;
+    }
+}
+
+static void put_le32(uint8_t *buf, size_t *len, size_t cap, uint32_t v) {
+    assert(*len + 4 <= cap);
+    buf[(*len)++] = (uint8_t)(v & 0xFFu);
+    buf[(*len)++] = (uint8_t)((v >> 8) & 0xFFu);
+    buf[(*len)++] = (uint8_t)((v >> 16) & 0xFFu);
+    buf[(*len)++] = (uint8_t)((v >> 24) & 0xFFu);
+}
+
+static void test_bps_apply(void) {
+    size_t base_size = 0;
+    uint8_t *retail = load_retail(&base_size);
+    assert(retail != NULL && base_size == ISSD_RETAIL_SIZE);
+    assert(issd_cartridge_stash_retail(retail, base_size, NULL, 0));
+
+    /* Build a valid BPS v1 patch expanding retail 2 MB -> 3 MB, changing
+     * bytes at 0x1000 via TargetRead and filling the extra 1 MB via TargetCopy. */
+    const size_t target_size = 3u * 1024u * 1024u;
+    uint8_t *expected = calloc(1, target_size);
+    assert(expected != NULL);
+    memcpy(expected, retail, base_size);
+    memcpy(expected + 0x1000, "BPSOK!", 6);
+    memset(expected + base_size, 0x5A, target_size - base_size);
+
+    uint8_t bps[256];
+    size_t len = 0;
+    memcpy(bps, "BPS1", 4); len = 4;
+    bps_put_vlq(bps, &len, sizeof bps, base_size);
+    bps_put_vlq(bps, &len, sizeof bps, target_size);
+    bps_put_vlq(bps, &len, sizeof bps, 0); /* metadata length */
+    /* SourceRead 0x1000 bytes */
+    bps_put_vlq(bps, &len, sizeof bps, ((uint64_t)(0x1000 - 1) << 2) | 0u);
+    /* TargetRead 6 bytes ("BPSOK!") */
+    bps_put_vlq(bps, &len, sizeof bps, ((uint64_t)(6 - 1) << 2) | 1u);
+    memcpy(bps + len, "BPSOK!", 6); len += 6;
+    /* SourceRead remaining retail bytes */
+    bps_put_vlq(bps, &len, sizeof bps, ((uint64_t)(base_size - 0x1006 - 1) << 2) | 0u);
+    /* TargetRead 1 byte (0x5A), then TargetCopy (1MB - 1) bytes with delta +base_size */
+    bps_put_vlq(bps, &len, sizeof bps, ((uint64_t)(1 - 1) << 2) | 1u);
+    bps[len++] = 0x5A;
+    bps_put_vlq(bps, &len, sizeof bps, ((uint64_t)(target_size - base_size - 1 - 1) << 2) | 3u);
+    bps_put_vlq(bps, &len, sizeof bps, (uint64_t)base_size << 1); /* +base_size */
+
+    put_le32(bps, &len, sizeof bps, test_crc32(retail, base_size));
+    put_le32(bps, &len, sizeof bps, test_crc32(expected, target_size));
+    put_le32(bps, &len, sizeof bps, test_crc32(bps, len));
+
+    uint8_t *out = NULL;
+    size_t out_size = 0;
+    char why[256] = "";
+    assert(issd_cartridge_apply_patch_alloc(bps, len, &out, &out_size,
+                                            why, sizeof why));
+    assert(out != NULL && out_size == target_size && why[0] == 0);
+    assert(memcmp(out, expected, target_size) == 0);
+    free(out);
+
+    /* Corrupted patch CRC is refused cleanly. */
+    bps[len - 1] ^= 0xFF;
+    why[0] = 0;
+    assert(!issd_cartridge_apply_patch_alloc(bps, len, &out, &out_size,
+                                             why, sizeof why));
+    assert(out == NULL && strstr(why, "checksum") != NULL);
+
+    free(expected);
+    free(retail);
+}
+
 int main(int argc, char **argv) {
     assert(argc > 1 && "the harness must pass a scratch folder");
     snprintf(g_scratch, sizeof g_scratch, "%s", argv[1]);
 
     test_retail_stash();
     test_ips_apply();
+    test_bps_apply();
     test_stash_is_a_copy();
     test_retail_work_copy();
     test_image_validation();

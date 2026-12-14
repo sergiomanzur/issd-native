@@ -18,6 +18,7 @@ void tier2_capture_set_default_enabled(int enabled) { (void)enabled; }
 /* Services outside the control-flow contract under test. */
 uint32_t cpu_region_speed(uint32_t address) { (void)address; return 8; }
 void rtl_sync_apu_to_cpu_locked(void) {}
+bool rtl_apu_frame_budget_reached(void) { return false; }
 uint8_t sdd1_read(Sdd1 *chip, uint16_t address) {
     (void)chip; (void)address; return 0;
 }

@@ -130,7 +130,7 @@ def test_two_complete_tones_used_by_players_are_clean():
 # structural properties of the file, not of the pack, and the checker's job
 # here is the pack: one source, the right extension, a sha256 if offered.
 def _cartridge_report(tmp_path, cartridge, **extra):
-    for name in ("hack.sfc", "hack.ips", "hack.smc"):
+    for name in ("hack.sfc", "hack.ips", "hack.bps", "hack.smc"):
         (tmp_path / name).write_bytes(b"fixture")
     pack = {"name": "Cartridge hack", "cartridge": cartridge}
     pack.update(extra)
@@ -153,10 +153,9 @@ def test_cartridge_needs_exactly_one_of_image_and_patch(tmp_path):
             (cartridge, report.errors)
 
 
-def test_cartridge_image_must_be_a_headerless_sfc(tmp_path):
+def test_cartridge_image_accepts_sfc_and_smc_and_rejects_other(tmp_path):
     report = _cartridge_report(tmp_path, {"image": "hack.smc"})
-    assert any("smc" in e and "headerless" in e for e in report.errors), \
-        report.errors
+    assert not report.errors, report.errors
 
     report = _cartridge_report(tmp_path, {"image": "hack.zip"})
     assert any(".sfc" in e for e in report.errors), report.errors
@@ -168,9 +167,12 @@ def test_cartridge_image_must_exist_beside_the_pack(tmp_path):
         report.errors
 
 
-def test_cartridge_patch_must_be_ips_and_exist(tmp_path):
+def test_cartridge_patch_accepts_ips_and_bps_and_must_exist(tmp_path):
     report = _cartridge_report(tmp_path, {"patch": "hack.bps"})
-    assert any(".ips" in e for e in report.errors), report.errors
+    assert not report.errors, report.errors
+
+    report = _cartridge_report(tmp_path, {"patch": "hack.ups"})
+    assert any(".ips" in e and ".bps" in e for e in report.errors), report.errors
 
     report = _cartridge_report(tmp_path, {"patch": "missing.ips"})
     assert any("missing.ips" in e and "beside" in e for e in report.errors), \

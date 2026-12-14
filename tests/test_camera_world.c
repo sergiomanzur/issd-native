@@ -107,6 +107,57 @@ int main(void) {
   assert(issd_camera_compose(&ppu,ram,composed,NULL,398,224));
   assert(composed[100*398+200]==0xff00ff);
   issd_widescreen_end(&ppu);
+  /* Per-scanline HDMA color windows stay centered at native bounds in widescreen:
+   * pause square, GOAL 1..255 banner, bottom radar box, and full-screen 0..255 fade. */
+  fixture();ppu.inidisp=15;ppu.bgTileAdr=2;ppu.screenEnabled[0]=1;
+  memset(ram+0x1d000,1,0x1000);
+  for(int i=0;i<16;i++) word(0x18020+i*2,1);
+  for(int row=0;row<8;row++) ppu.vram[0x2010+row]=0x00ff;
+  ppu.cgram[1]=31;
+  word(0x13a0,0);word(0x13b0,0);ppu.hScroll[0]=ppu.vScroll[0]=0;
+  ppu.cgwsel=0x10;ppu.cgadsub=0x41;ppu.fixedColor=31<<10;ppu.windowsel=0x200000;
+  /* Pause box on rows 64..119 (sx 88..167) and radar box on rows 160..215 (sx 96..159). */
+  assert(issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL,398,224));
+  for(int line=1;line<=224;line++) {
+    int y=line-1;
+    if(y>=64 && y<120) { ppu.window1left=88; ppu.window1right=167; }
+    else if(y>=160 && y<216) { ppu.window1left=96; ppu.window1right=159; }
+    else { ppu.window1left=1; ppu.window1right=0; }
+    issd_camera_note_line(&ppu,line);
+  }
+  ppu.window1left=88;ppu.window1right=167;
+  assert(issd_camera_compose(&ppu,ram,composed,NULL,398,224));
+  /* margin = (398-256)/2 = 71; red untinted = 0xff0000, red+blue/2 tinted != 0xff0000. */
+  assert(composed[63*398+71+120]==0xff0000);
+  assert(composed[64*398+71+87]==0xff0000);
+  assert(composed[64*398+71+88]!=0xff0000);
+  assert(composed[119*398+71+167]!=0xff0000);
+  assert(composed[119*398+71+168]==0xff0000);
+  assert(composed[120*398+71+120]==0xff0000);
+  assert(composed[180*398+71+95]==0xff0000);
+  assert(composed[180*398+71+96]!=0xff0000);
+  assert(composed[180*398+71+159]!=0xff0000);
+  assert(composed[180*398+71+160]==0xff0000);
+  /* GOAL/FOUL 1..255 banner on rows 70..135 must not stretch into right margin,
+   * while a true full-screen 0..255 window on rows 10..20 spans 0..397. */
+  assert(issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL,398,224));
+  for(int line=1;line<=224;line++) {
+    int y=line-1;
+    if(y>=10 && y<20) { ppu.window1left=0; ppu.window1right=255; }
+    else if(y>=70 && y<136) { ppu.window1left=1; ppu.window1right=255; }
+    else { ppu.window1left=1; ppu.window1right=0; }
+    issd_camera_note_line(&ppu,line);
+  }
+  assert(issd_camera_compose(&ppu,ram,composed,NULL,398,224));
+  assert(composed[15*398+0]!=0xff0000 && composed[15*398+397]!=0xff0000);
+  assert(composed[69*398+71+128]==0xff0000);
+  assert(composed[100*398+71+0]==0xff0000);
+  assert(composed[100*398+71+1]!=0xff0000);
+  assert(composed[100*398+71+255]!=0xff0000);
+  assert(composed[100*398+71+256]==0xff0000);
+  assert(composed[100*398+397]==0xff0000);
+  assert(composed[136*398+71+128]==0xff0000);
+  issd_widescreen_end(&ppu);
   /* Dedicated penalty and management layouts retain original scanout. */
   word(0x70,0x0c);ppu.bgmode=9;ppu.bgXsc[0]=1;ppu.bgXsc[1]=0x10;
   assert(!issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL_WIDE,398,224));

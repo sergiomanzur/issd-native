@@ -1561,10 +1561,25 @@ int issd_mod_apply_to_rom(uint8_t *rom, size_t rom_size) {
     const size_t attr_end = ROM_ATTR_BASE +
         (size_t)ROM_TEAMS * ROM_PLAYERS_PER_TEAM * ROM_ATTR_BYTES;
     if (rom_size < name_end || rom_size < attr_end) {
-        fprintf(stderr,
-                "[ModLoader] ROM is %zu bytes, too small to hold the roster "
-                "tables (need %zu). Not patching.\n",
-                rom_size, attr_end > name_end ? attr_end : name_end);
+        bool wants_issd_tables = false;
+        int active_packs = 0;
+        for (int slot = 0; ; slot++) {
+            const int pi = issd_mod_pack_at_order(slot);
+            if (pi < 0) break;
+            const IssdModPack *p = issd_mod_get_pack(pi);
+            if (!p) continue;
+            active_packs++;
+            if (p->team_count > 0 || p->stadium_count > 0 ||
+                p->stadium_slots > 0 || p->unlock_bonus_teams)
+                wants_issd_tables = true;
+        }
+        issd_mod_result_mutable()->packs_applied = active_packs;
+        if (wants_issd_tables) {
+            fprintf(stderr,
+                    "[ModLoader] ROM is %zu bytes, too small to hold the roster "
+                    "tables (need %zu). Not patching.\n",
+                    rom_size, attr_end > name_end ? attr_end : name_end);
+        }
         return 0;
     }
 

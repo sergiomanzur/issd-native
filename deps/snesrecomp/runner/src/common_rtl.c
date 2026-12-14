@@ -122,6 +122,12 @@ bool rtl_apu_frame_timeline_active(void) {
   return g_apu_frame_time_valid;
 }
 
+bool rtl_apu_frame_budget_reached(void) {
+  return g_apu_frame_time_valid &&
+         (g_cpu.master_cycles - g_apu_frame_start_master) >=
+             RTL_MASTER_CYCLES_PER_FRAME;
+}
+
 void rtl_apu_snapshot_pacing(uint64_t *frame_start_master, uint8_t *frame_time_valid) {
   if (frame_start_master) *frame_start_master = g_apu_frame_start_master;
   if (frame_time_valid) *frame_time_valid = g_apu_frame_time_valid ? 1 : 0;
@@ -347,7 +353,7 @@ void RtlReset(int mode) {
   g_snes->beamMasterLast = g_cpu.master_cycles;
   SnesEnterNativeMode();
   ppu_reset(g_ppu);
-  if (!(mode & 1))
+  if (!(mode & 1) && g_sram && g_sram_size > 0)
     memset(g_sram, 0, g_sram_size);
 
   RtlApuLock();

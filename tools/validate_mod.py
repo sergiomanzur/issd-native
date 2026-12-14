@@ -478,22 +478,18 @@ def check_stadium_count(report, path, pack, stadiums):
 
 
 def check_cartridge_file(report, key, name, pack_dir):
-    """One of the two substitutions: a headerless image or an IPS patch."""
-    suffix = ".sfc" if key == "image" else ".ips"
+    """One of the two substitutions: a ROM image (.sfc/.smc) or patch (.ips/.bps)."""
+    suffixes = (".sfc", ".smc") if key == "image" else (".ips", ".bps")
     if not isinstance(name, str) or not name:
         report.error("cartridge", "%s must be the name of a %s beside the pack"
-                     % (key, suffix))
+                     % (key, " or ".join(suffixes)))
         return
-    if not name.lower().endswith(suffix):
-        if key == "image" and name.lower().endswith(".smc"):
-            report.error("cartridge", "image %r has a copier header; only a "
-                                      "headerless .sfc is accepted, so drop "
-                                      "the 512-byte header" % (name,))
-        elif key == "image":
-            report.error("cartridge", "image must be a headerless .sfc; %r is "
-                                      "not" % (name,))
+    if not name.lower().endswith(suffixes):
+        if key == "image":
+            report.error("cartridge", "image must be a .sfc or .smc; %r is not"
+                         % (name,))
         else:
-            report.error("cartridge", "patch must be an .ips; %r is not"
+            report.error("cartridge", "patch must be an .ips or .bps; %r is not"
                          % (name,))
         return
     try:

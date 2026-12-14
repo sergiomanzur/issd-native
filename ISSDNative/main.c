@@ -298,6 +298,29 @@ static size_t g_loaded_rom_pristine_size;
  * so the player is told instead of getting a silent vanilla boot. */
 static char g_cartridge_refusal[192];
 
+/* True whenever a cartridge mod pack (or non-retail ROM hack) is executing.
+ * Disables precompiled retail AOT bounces and retail-PC hooks so modified
+ * code, relocated tables, expanded ROMs, HiROM/ExHiROM and SRAM hacks all run
+ * directly from cartridge bytes via the 65816 interpreter. */
+static bool g_cartridge_hack_mode = false;
+static uint32_t g_hack_resume_pc = 0x8080D4u;
+
+static bool IssdIsRetailCartridge(const uint8_t *data, size_t size) {
+    if (!data) return false;
+    if (size == (size_t)ISSD_RETAIL_SIZE + ISSD_COPIER_HEADER_SIZE) {
+        data += ISSD_COPIER_HEADER_SIZE;
+        size -= ISSD_COPIER_HEADER_SIZE;
+    }
+    if (size != (size_t)ISSD_RETAIL_SIZE) return false;
+    return issd_cartridge_sha256_matches(data, size, ISSD_RETAIL_SHA256);
+}
+
+static void IssdUpdateCartridgeExecutionMode(void) {
+    g_cartridge_hack_mode = issd_cartridge_is_active() ||
+                            !IssdIsRetailCartridge(g_base_rom_data, g_rom_size);
+    interp_bridge_set_bounce_enabled(!g_cartridge_hack_mode);
+}
+
 static void IssdCaptureAppliedTeamNames(void) {
     for (unsigned i = 0; i < ISSD_ROM_TEAMS + ISSD_MAX_ADDED_TEAMS; ++i) {
         const char *name = issd_mod_team_plate_name((int)i);
@@ -338,7 +361,8 @@ static void IssdRefreshSaveContext(void) {
     flags |= (uint32_t)g_issd_config.match_minutes << 8;
     uint8_t stadium_digest[32] = {0};
     if (flags & 16u) issd_stadium_gameplay_digest(stadium_digest);
-    cpu_set_native_block_hook(IssdGameplayNativeBlock);
+    IssdUpdateCartridgeExecutionMode();
+    cpu_set_native_block_hook(g_cartridge_hack_mode ? NULL : IssdGameplayNativeBlock);
     if (g_base_rom_data && g_rom_data &&
         (flags != g_save_gameplay_flags || memcmp(stadium_digest,g_save_stadium_digest,32))) {
         IssdConfigureGameplayHooks();
@@ -488,35 +512,17 @@ static bool IssdRebaseCartridge(void) {
     return true;
 }
 
-/* The runner keeps its own headerless 2 MB copy: snes_loadRom stripped a
- * copier header at boot and the file is never re-read. After a rebase the live
- * image must be copied in that same shape. A loader buffer that still carries
- * its copier header (the no-cartridge case) keeps the pre-existing behavior:
- * the engine plays it as loaded, and only the runner copy is stripped. Nothing
- * but g_rom points into that buffer. */
+/* Reload the runner's cartridge state from the currently active image.
+ * Calling snes_loadRom handles copier headers, LoROM/HiROM/ExHiROM detection,
+ * non-power-of-two mirroring (2.5/3/6 MB hacks), and battery SRAM sizing. */
 static void IssdSyncRunnerCartridge(void) {
-    if (!g_snes || !g_snes->cart || !g_snes->cart->rom || !g_rom_data)
+    if (!g_snes || !g_snes->cart || !g_rom_data || !g_rom_size)
         Die("Cannot synchronize the applied cartridge image");
-    const uint8_t *source = g_rom_data;
-    size_t source_size = g_rom_size;
-    if (g_rom_size == (size_t)ISSD_RETAIL_SIZE + ISSD_COPIER_HEADER_SIZE) {
-        source += ISSD_COPIER_HEADER_SIZE;
-        source_size -= ISSD_COPIER_HEADER_SIZE;
-    }
-    if (source_size != (size_t)ISSD_RETAIL_SIZE)
-        Die("Cannot synchronize an un-normalized cartridge image");
-    if ((size_t)g_snes->cart->romSize != source_size) {
-        uint8_t *resized = (uint8_t *)malloc(source_size);
-        if (!resized) Die("Cannot resize the cartridge image");
-        memcpy(resized, source, source_size);
-        free(g_snes->cart->rom);
-        g_snes->cart->rom = resized;
-        g_snes->cart->romSize = (uint32_t)source_size;
-        g_rom = resized;
-        return;
-    }
-    if (g_snes->cart->rom != source)
-        memcpy(g_snes->cart->rom, source, source_size);
+    if (!snes_loadRom(g_snes, g_rom_data, (int)g_rom_size))
+        Die("Cannot load the applied cartridge image into the SNES runtime");
+    g_rom = g_snes->cart->rom;
+    g_sram = g_snes->cart->ram;
+    g_sram_size = g_snes->cart->ramSize;
 }
 
 static void IssdSaveLoaded(void) {
@@ -744,10 +750,12 @@ static void IssdDrawPpuFrame(void) {
     static int camera_profile=-1;
     if(camera_profile<0) camera_profile=getenv("ISSD_CAMERA_PROFILE")!=NULL;
     uint64_t camera_begin=camera_profile ? SDL_GetPerformanceCounter() : 0;
-    issd_stadium_scene_refresh_art(g_snes->ppu,g_ram);
+    const bool lorom_issd_compat = !g_cartridge_hack_mode ||
+        (g_snes->cart && g_snes->cart->type == CART_LOROM);
+    if (!g_cartridge_hack_mode) issd_stadium_scene_refresh_art(g_snes->ppu,g_ram);
     unsigned logical_id = g_ram[0x1fa2] | (unsigned)g_ram[0x1fa3] << 8;
     unsigned mode = g_ram[0x70] | (unsigned)g_ram[0x71] << 8;
-    int stadium_id = issd_stadium_profile(logical_id) && g_ram[0x86] != 8 &&
+    int stadium_id = !g_cartridge_hack_mode && issd_stadium_profile(logical_id) && g_ram[0x86] != 8 &&
         (mode == 4 || mode == 6 || mode == 8 || mode == 0x13) ? (int)logical_id : -1;
     unsigned generation = stadium_id >= 0 ? issd_stadium_generation() : 0;
     if (stadium_id != g_render_stadium_id || generation != g_render_stadium_generation) {
@@ -758,19 +766,22 @@ static void IssdDrawPpuFrame(void) {
     issd_hd_set_stadium_context(stadium_id,generation);
 
     issd_widescreen_set_menus(g_issd_config.widescreen_menus);
-    issd_widescreen_begin(g_snes->ppu, g_ram, g_rom_data, g_rom_size,
-                         g_ws_active ? g_ws_extra : 0);
+    if (lorom_issd_compat) {
+        issd_widescreen_begin(g_snes->ppu, g_ram, g_rom_data, g_rom_size,
+                             g_ws_active ? g_ws_extra : 0);
+    }
     int camera_width=SNES_WIDTH+2*(g_ws_active ? g_ws_extra : 0);
     issd_camera_set_art_lookup(issd_hd_active() ? issd_hd_camera_texture : NULL);
-    bool tactical=issd_camera_prepare(g_snes->ppu,issd_widescreen_presented_ram(g_ram),
+    bool tactical = lorom_issd_compat && issd_camera_prepare(g_snes->ppu,issd_widescreen_presented_ram(g_ram),
         g_rom_data,g_rom_size,g_issd_config.camera_mode,camera_width,SNES_HEIGHT);
     /* Upload tactical actor graphics before optional presentation edits. */
-    if (g_issd_config.enhanced_running_animation)
+    if (!g_cartridge_hack_mode && g_issd_config.enhanced_running_animation)
         issd_running_begin(g_snes->ppu, issd_widescreen_presented_ram(g_ram),
                            g_rom_data, g_rom_size);
 
-    issd_team_visual_begin(g_snes->ppu, issd_widescreen_presented_ram(g_ram),
-                           g_rom_data, g_rom_size);
+    if (!g_cartridge_hack_mode)
+        issd_team_visual_begin(g_snes->ppu, issd_widescreen_presented_ram(g_ram),
+                               g_rom_data, g_rom_size);
     if(tactical) {
         memset(g_camera_hud,0,sizeof g_camera_hud);
         PpuBindOverlaySurface(g_snes->ppu,kPpuOverlaySource_Bg3,(uint8_t *)g_camera_hud,
@@ -790,11 +801,33 @@ static void IssdDrawPpuFrame(void) {
             for (int ch = 0; ch < 8; ch++) {
                 SimpleHdma_DoLine(&hdma[ch]);
             }
+            /* Raster H/V IRQ support for cartridge hacks that use scanline IRQs. */
+            if (g_cartridge_hack_mode &&
+                (g_snes->vIrqEnabled || g_snes->hIrqEnabled) &&
+                !g_cpu._flag_I &&
+                (g_snes->vIrqEnabled ? (line == g_snes->vTimer) : true)) {
+                g_snes->inIrq = true;
+                uint16_t irq_vec = cpu_read16(&g_cpu, 0x00,
+                                              g_cpu.emulation ? 0xFFFE : 0xFFEE);
+                uint16_t ret_pc = (uint16_t)(g_hack_resume_pc & 0xFFFFu);
+                uint8_t ret_pb = (uint8_t)((g_hack_resume_pc >> 16) & 0xFFu);
+                cpu_mirrors_to_p(&g_cpu);
+                if (!g_cpu.emulation)
+                    cpu_write8(&g_cpu, 0x00, g_cpu.S--, ret_pb);
+                cpu_write8(&g_cpu, 0x00, g_cpu.S--, (ret_pc >> 8) & 0xFFu);
+                cpu_write8(&g_cpu, 0x00, g_cpu.S--, ret_pc & 0xFFu);
+                cpu_write8(&g_cpu, 0x00, g_cpu.S--, g_cpu.P);
+                g_cpu._flag_I = 1;
+                g_cpu._flag_D = 0;
+                cpu_mirrors_to_p(&g_cpu);
+                interp_tier_dispatch_interrupt(&g_cpu, (uint32_t)irq_vec);
+            }
         }
         /* After this line's HDMA, before it is drawn: the registers a
          * replacement pass needs are the ones in force right now, and
          * the title screen changes background mode partway down. */
         issd_hd_note_line(g_snes->ppu, line);
+        if(tactical) issd_camera_note_line(g_snes->ppu, line);
         if(tactical && line==100) {
             memcpy(&g_camera_field_ppu,g_snes->ppu,sizeof g_camera_field_ppu);
             if(getenv("ISSD_CAMERA_TRACE")) {
@@ -805,7 +838,7 @@ static void IssdDrawPpuFrame(void) {
                     g_camera_field_ppu.hScroll[1],g_camera_field_ppu.vScroll[1]);
             }
         }
-        if (line == 1) issd_stadium_trace_ppu(g_ram);
+        if (line == 1 && !g_cartridge_hack_mode) issd_stadium_trace_ppu(g_ram);
         ppu_runLine(g_snes->ppu, line);
         issd_hd_note_rendered_line(g_snes->ppu, line);
     }
@@ -820,14 +853,17 @@ static void IssdDrawPpuFrame(void) {
         issd_visual_boost_frame(g_pixel_buffer, (size_t)(SNES_WIDTH + 2 * (g_ws_active ? g_ws_extra : 0)) * SNES_HEIGHT);
     IssdConfig readability_config=g_issd_config;
     if(!issd_camera_active()) readability_config.camera_mode=ISSD_CAMERA_CLASSIC;
-    issd_readability_render(g_pixel_buffer, SNES_WIDTH + 2 * (g_ws_active ? g_ws_extra : 0),
-                            SNES_HEIGHT, g_ws_active ? g_ws_extra : 0,
-                            issd_widescreen_presented_ram(g_ram), &readability_config);
-    issd_team_visual_render(g_pixel_buffer, SNES_WIDTH + 2 * (g_ws_active ? g_ws_extra : 0),
-                            SNES_HEIGHT, g_ws_active ? g_ws_extra : 0);
-    issd_team_visual_end(g_snes->ppu);
-    issd_running_end(g_snes->ppu);
-    issd_widescreen_end(g_snes->ppu);
+    if (lorom_issd_compat)
+        issd_readability_render(g_pixel_buffer, SNES_WIDTH + 2 * (g_ws_active ? g_ws_extra : 0),
+                                SNES_HEIGHT, g_ws_active ? g_ws_extra : 0,
+                                issd_widescreen_presented_ram(g_ram), &readability_config);
+    if (!g_cartridge_hack_mode) {
+        issd_team_visual_render(g_pixel_buffer, SNES_WIDTH + 2 * (g_ws_active ? g_ws_extra : 0),
+                                SNES_HEIGHT, g_ws_active ? g_ws_extra : 0);
+        issd_team_visual_end(g_snes->ppu);
+        issd_running_end(g_snes->ppu);
+    }
+    if (lorom_issd_compat) issd_widescreen_end(g_snes->ppu);
     issd_hd_dump_frame(g_snes->ppu);
     if(camera_profile) fprintf(stderr,"[CameraTime] %.6f\n",
         (double)(SDL_GetPerformanceCounter()-camera_begin)*1000.0/SDL_GetPerformanceFrequency());
@@ -1036,6 +1072,16 @@ static void IssdGameplayInterpreted(CpuState *cpu, uint32_t pc) {
 static void IssdConfigureGameplayHooks(void) {
     /* This runner owns the gameplay opcode policy slots. Unregister disabled
      * policies entirely so original execution avoids callback/sync overhead. */
+    IssdUpdateCartridgeExecutionMode();
+    if (g_cartridge_hack_mode) {
+        /* Cartridge mods run in pure interpreter-everywhere mode; retail-PC
+         * gameplay/bugfix/stadium hooks assume retail code layout and must not
+         * fire on modified or relocated code. */
+        cpu_set_native_block_hook(NULL);
+        cpu_set_native_read16_hook(NULL);
+        interp_bridge_set_pre_opcode_hook(0, NULL);
+        return;
+    }
     cpu_set_native_block_hook(IssdGameplayNativeBlock);
     interp_bridge_set_pre_opcode_hook(0, NULL);
     interp_bridge_set_pre_opcode_hook(0x8ba997,IssdGameplayInterpreted);
@@ -1087,6 +1133,53 @@ static void IssdInitialize(void) {
 
 static void IssdBootReset(void) {
     issd_bugfix_keeper_begin_loop();
+    if (g_cartridge_hack_mode) {
+        /* True 65816 RESET into the cartridge's own vector ($00:FFFC) in
+         * interpreter-everywhere mode, supporting custom bootloaders, expanded
+         * ROMs, HiROM/ExHiROM, SRAM, and arbitrary main loops (including ISSD's
+         * $80:80D4 RNG-churn loop that writes WRAM every iteration and therefore
+         * never looks read-only quiescent without a master-cycle frame slice). */
+        g_cpu.emulation = 1;
+        g_cpu.m_flag = 1;
+        g_cpu.x_flag = 1;
+        g_cpu._flag_I = 1;
+        g_cpu._flag_D = 0;
+        g_cpu.S = 0x01FF;
+        g_cpu.D = 0;
+        g_cpu.DB = 0;
+        g_cpu.PB = 0;
+        cpu_mirrors_to_p(&g_cpu);
+        uint16_t reset_vec = cpu_read16(&g_cpu, 0x00, 0xFFFC);
+        g_hack_resume_pc = (uint32_t)reset_vec;
+        printf("[ISSD Native] Cartridge mod mode (interpreter-everywhere): executing Reset Vector ($00:%04X)...\n",
+               (unsigned)reset_vec);
+        int ok = 1;
+        int boot_slices = 0;
+        /* Advance boot in 1-frame master-cycle slices (262 * 1364 = 357368)
+         * until the cartridge enables NMI or enters WAI/quiescent wait. This
+         * completes SPC700 IPL driver uploads (typically 10-50 frames) while
+         * guaranteeing bounded exit once an RNG-churn idle loop starts. */
+        for (; boot_slices < 240; ++boot_slices) {
+            interp_bridge_set_master_deadline(g_cpu.master_cycles + 357368ull);
+            ok = interp_bridge_run_until_quiescent(&g_cpu, g_hack_resume_pc);
+            interp_bridge_set_master_deadline(0);
+            uint32_t next_pc = interp_bridge_lle_resume_pc();
+            if (next_pc) g_hack_resume_pc = next_pc;
+            bool took_wai = interp_bridge_lle_took_wai() != 0;
+            bool took_quiescent = interp_bridge_lle_took_quiescent() != 0;
+            if (!ok) break;
+            if ((g_snes && g_snes->nmiEnabled) || took_wai || took_quiescent)
+                break;
+        }
+        printf("[ISSD Native] Cartridge reset completed (result: %d, slices: %d, resume: $%06X, S: $%04X, D: $%04X, DB: $%02X, nmiEn: %d, cartType: %d, romSize: %u, sramSize: %u).\n",
+               ok, boot_slices + 1, (unsigned)g_hack_resume_pc, (unsigned)g_cpu.S, (unsigned)g_cpu.D,
+               (unsigned)g_cpu.DB, g_snes ? (int)g_snes->nmiEnabled : 0,
+               (g_snes && g_snes->cart) ? (int)g_snes->cart->type : 0,
+               (g_snes && g_snes->cart) ? (unsigned)g_snes->cart->romSize : 0u,
+               (g_snes && g_snes->cart) ? (unsigned)g_snes->cart->ramSize : 0u);
+        fflush(stdout);
+        return;
+    }
     printf("[ISSD Native] Executing Reset Vector ($80:8000)...\n");
     static const uint32_t stop_pcs[] = { 0x8080D4, 0x0080D4 };
     int ok = interp_bridge_resume_task(&g_cpu, 0x808000, g_cpu.S, stop_pcs, 2);
@@ -1145,6 +1238,49 @@ static void IssdBootReset(void) {
 static void IssdRunFrame(void) {
     /* This host enters NMI directly, after the hardware auto-read would finish. */
     if (g_snes->autoJoyRead) joypad_auto_poll(g_snes);
+
+    if (g_cartridge_hack_mode) {
+        const uint64_t frame_start_mc = g_cpu.master_cycles;
+        const uint64_t frame_end_mc = frame_start_mc + 357368ull;
+        g_snes->inNmi = true;
+        if (g_snes->nmiEnabled) {
+            uint16_t nmi_vec = cpu_read16(&g_cpu, 0x00,
+                                          g_cpu.emulation ? 0xFFFA : 0xFFEA);
+            uint16_t ret_pc = (uint16_t)(g_hack_resume_pc & 0xFFFFu);
+            uint8_t ret_pb = (uint8_t)((g_hack_resume_pc >> 16) & 0xFFu);
+            cpu_mirrors_to_p(&g_cpu);
+            if (!g_cpu.emulation)
+                cpu_write8(&g_cpu, 0x00, g_cpu.S--, ret_pb);
+            cpu_write8(&g_cpu, 0x00, g_cpu.S--, (ret_pc >> 8) & 0xFFu);
+            cpu_write8(&g_cpu, 0x00, g_cpu.S--, ret_pc & 0xFFu);
+            cpu_write8(&g_cpu, 0x00, g_cpu.S--, g_cpu.P);
+            g_cpu._flag_I = 1;
+            g_cpu._flag_D = 0;
+            cpu_mirrors_to_p(&g_cpu);
+            interp_tier_dispatch_interrupt(&g_cpu, (uint32_t)nmi_vec);
+        }
+        g_snes->inNmi = false;
+        /* Run the cartridge's main loop (WAI, vblank-flag poll, RNG-churn idle
+         * loop, or main-loop-driven engine) for the remainder of the 357,368
+         * master-cycle frame budget, matching real SNES frame pacing. */
+        uint8_t op0 = cpu_read8(&g_cpu, (uint8_t)((g_hack_resume_pc >> 16) & 0xFFu),
+                                (uint16_t)(g_hack_resume_pc & 0xFFFFu));
+        uint8_t op1 = cpu_read8(&g_cpu, (uint8_t)((g_hack_resume_pc >> 16) & 0xFFu),
+                                (uint16_t)((g_hack_resume_pc + 1u) & 0xFFFFu));
+        if ((!(op0 == 0x80 && op1 == 0xFE) || !g_snes->nmiEnabled) &&
+            g_cpu.master_cycles < frame_end_mc) {
+            interp_bridge_set_master_deadline(frame_end_mc);
+            interp_bridge_run_until_quiescent(&g_cpu, g_hack_resume_pc);
+            interp_bridge_set_master_deadline(0);
+            uint32_t next_pc = interp_bridge_lle_resume_pc();
+            if (next_pc) g_hack_resume_pc = next_pc;
+            (void)interp_bridge_lle_took_wai();
+            (void)interp_bridge_lle_took_quiescent();
+        }
+        g_frame_healthy = !g_watchdog_tripped;
+        return;
+    }
+
     /* Push hardware interrupt frame (PB, PC_hi, PC_lo, P) for 65816 RTI compatibility */
     uint16_t return_pc = 0x80D4;
     cpu_mirrors_to_p(&g_cpu);
@@ -2971,11 +3107,18 @@ int main(int argc, char **argv) {
             if (!issd_stadium_rebuild_registry()) Die("Invalid stadium profile resources");
             IssdLoadStadiumHd();
 
-            /* Re-substitute the cartridge before the applied image is copied
+            /* Re-substitute the cartridge before the applied image is reloaded
              * into the runner's cart, so a pack enabled or disabled here is
-             * what the restarted match actually plays. */
+             * what the restarted match actually plays. Reset WRAM, CPU, PPU,
+             * DMA and SPC700 (a live SPC is not the IPL upload target) so an
+             * in-process restart matches a cold boot on Android and desktop. */
             (void)IssdRebaseCartridge();
             IssdSyncRunnerCartridge();
+            IssdUpdateCartridgeExecutionMode();
+            IssdConfigureGameplayHooks();
+            memset(g_ram, 0, sizeof g_ram);
+            cpu_state_init(&g_cpu, g_ram);
+            RtlReset(0);
             interp_bridge_reset_dynamic_cache();
             IssdCaptureAppliedTeamNames();
             g_save_gameplay_flags = UINT32_MAX;
@@ -3085,8 +3228,10 @@ int main(int argc, char **argv) {
                         if (issd_script_players() & (1u << player))
                             pads[player] = (uint16_t)issd_script_mask_player(frame_count, player);
                 }
-                if(g_issd_config.team_strength)issd_strength_draw(g_pixel_buffer,cur_render_w,cur_render_h,
-                    g_ws_active?g_ws_extra:0,g_ram,g_rom_data,g_rom_size,g_issd_font8x8);
+                if(g_issd_config.team_strength &&
+                    (!g_cartridge_hack_mode || (g_snes->cart && g_snes->cart->type == CART_LOROM && g_rom_size >= 0x50000u + 42u * 20u * 7u)))
+                    issd_strength_draw(g_pixel_buffer,cur_render_w,cur_render_h,
+                        g_ws_active?g_ws_extra:0,g_ram,g_rom_data,g_rom_size,g_issd_font8x8);
                 if (g_main_menu_returning) {
                     /* Original START presses leave boot/title. Once the guest
                      * reaches its menu dispatcher, NONE prevents selecting a game.
@@ -3123,7 +3268,7 @@ int main(int argc, char **argv) {
                 IssdDrawPpuFrame();
                 framebuffer_width=cur_render_w;
                 g_frame_healthy = g_frame_healthy && !g_watchdog_tripped &&
-                                  g_cpu.S == 0x01AF && !g_ram[0x3c] && !g_ram[0x3d];
+                                  (g_cartridge_hack_mode || (g_cpu.S == 0x01AF && !g_ram[0x3c] && !g_ram[0x3d]));
                 int match_capture = issd_match_tick(g_frame_healthy);
                 if (g_main_menu_returning) {
                     g_main_menu_return_frames++;

@@ -5,60 +5,46 @@
         --name "World Cup 2026" --author "..." --version "1.0.0"
 
     python tools/convert_rom_hack.py --ips "world_cup_2026.ips" --name "..."
+    python tools/convert_rom_hack.py --bps "world_cup_2026.bps" --name "..."
+    python tools/convert_rom_hack.py --patch "world_cup_2026.bps" --name "..."
 
 A cartridge pack is a flat `mods/<slug>.json` whose `cartridge` block points at
-an IPS patch beside it (`mods/<slug>/<slug>.ips`). The patch is applied to the
-user's own verified retail ROM at load time, so no ROM or hack bytes are ever
-part of a pack we commit. A full hack image passed with `--rom` is diffed
-against the retail base to produce that IPS; a 2,097,664-byte image is treated
-as a 512-byte-copier-headered dump and the header is dropped (ruling 2).
+a patch beside it (`mods/<slug>/<slug>.ips` or `.bps`). The patch is applied to
+the user's own verified retail ROM at load time, so no ROM or hack bytes are
+ever part of a pack we commit. A full hack image passed with `--rom` is diffed
+against the retail base to produce an IPS patch; a 512-byte copier header on
+the input is dropped automatically.
 
-`REPORT.md` is the honesty contract (ruling 7). The engine is a hybrid:
+Cartridge packs run in **interpreter-everywhere mode** in ISSD Native: modified
+code, relocated data tables, expanded ROM banks (up to 8 MB), LoROM / HiROM /
+ExHiROM layouts, and battery SRAM all execute directly from the substituted
+cartridge bytes instead of precompiled retail C.
 
-  * **interpreted** - boot (`$80:8000`), NMI (`$80:80E0`) and the PCs listed in
-    `recomp/aot_boot_deny.txt` run from cartridge bytes, so a change here takes
-    effect;
-  * **known data** - tables the runtime reads from the image (rosters, names,
-    kits, palettes, plates, stadium tables), so a hack's bytes here are honored;
-  * **not guaranteed** - everything else. The precompiled C carries its own copy
-    of the code, so changed code is ignored; relocated data is still read from
-    its original addresses.
-
-The classification is best-effort by file offset, and the report says so.
-
-Refusals mirror the loader's (Chain A's `issd_cartridge.c`): the result must be
-exactly 2,097,152 bytes, LoROM (mapping byte 0x7FD5 bit 0 clear) and ROM-only
-(type byte 0x7FD6 == 0x00); an IPS may not write past 2 MB nor end before its
-EOF marker. The tool refuses the same inputs, so it never writes a pack the
-loader would reject, and it re-applies the IPS it just wrote before writing
-anything: applying it to the base reproduces the hack byte for byte.
-
-Offsets and table extents come from `ISSDNative/issd_mod_rom.c` and
-`docs/REVERSE_ENGINEERING.md`; the live-PC list is read from
-`recomp/aot_boot_deny.txt` at run time rather than copied here.
+`REPORT.md` summarizes everything the hack modifies: known ISSD data tables,
+boot/NMI/deny-listed routines, modified code / relocated / expanded regions,
+cartridge header fields, and pack free-space overlap.
 """
 import argparse
 import hashlib
 import json
 import re
 import sys
+import zlib
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 
-# The retail cartridge. Everything here is about *this* revision: the loader
-# verifies the same hash before it applies a patch on any path (ruling 3).
+# The retail cartridge. Patches are always applied to this verified base.
 RETAIL_NAME = "International Superstar Soccer Deluxe (USA).sfc"
 RETAIL_SIZE = 2_097_152
 RETAIL_SHA256 = "d2fe66c1ce66c65ce14e478c94be2e616f9e2cad374b5783a6a64d3c1a99cfa9"
 HEADER_SIZE = 512
 IMAGE_SIZE = RETAIL_SIZE
 
-MAPPING_BYTE = 0x7FD5
-CART_TYPE_BYTE = 0x7FD6
+MIN_CARTRIDGE_SIZE = 32_768
+MAX_CARTRIDGE_SIZE = 8 * 1024 * 1024
 
-# Boot/NMI live in the first page of bank $80. Ruling 7 names the entries; the
-# page is the honest extent the report can promise.
+# Boot/NMI live in the first page of bank $80 in retail LoROM layout.
 BOOT_AREA = (0x0000, 0x0200)
 
 DENY_LIST = REPO / "recomp" / "aot_boot_deny.txt"
@@ -69,14 +55,13 @@ MERGE_GAP = 16
 RLE_MIN = 16
 
 MAX_RECORD = 0xFFFF
+IPS_EOF_OFFSET = 0x454F46  # b"EOF" as a 24-bit big-endian offset
 
 
 class ConversionError(Exception):
     """A hack the loader would refuse, or a base that is not the retail ROM."""
 
 
-# A table the runtime reads out of the image. `free` marks the runs regular
-# packs write into; a hack occupying those makes those writes refuse (ruling 5).
 class Region:
     __slots__ = ("name", "start", "end", "citation", "free")
 
@@ -88,9 +73,6 @@ class Region:
         self.free = free
 
 
-# Seeded from ISSDNative/issd_mod_rom.c and docs/REVERSE_ENGINEERING.md. The
-# extents use the counts in that file: 42 selectable teams of 20 players, 84
-# kit records of 34 bytes, twelve 24-byte head combos, 43 pointer entries.
 KNOWN_REGIONS = (
     Region("cell table", 0x00DA3F, 0x00DA3F + 42,
            "ISSDNative/issd_mod_rom.c ROM_CELL_TABLE 0xDA3F, 42 doubled "
@@ -112,8 +94,7 @@ KNOWN_REGIONS = (
            "8 (length, width) pairs"),
     Region("roster names", 0x03818E, 0x03818E + 36 * 20 * 8,
            "ISSDNative/issd_mod_rom.c ROM_NAME_BASE 229774 (0x3818E); names "
-           "run out at 36 squads - 36 x 20 x 8 bytes (see the has_roster "
-           "comment)"),
+           "run out at 36 squads - 36 x 20 x 8 bytes"),
     Region("roster pointer tables", 0x038138, 0x038138 + 43 * 2,
            "ISSDNative/issd_mod_rom.c ROM_ROSTER_PTRS 0x38138, 43 x 2 bytes"),
     Region("roster pointer table copy", 0x0398AE, 0x0398AE + 43 * 2,
@@ -121,7 +102,7 @@ KNOWN_REGIONS = (
            "43 x 2 bytes"),
     Region("stadium names", 0x03CA9B, 0x03CA9B + 8 * 7,
            "ISSDNative/issd_mod_rom.c ROM_STADIUM_NAME_BASE 0x3CA9B, "
-           "8 x 7 bytes (through where STADIUM begins)"),
+           "8 x 7 bytes"),
     Region("bank $87 free space ($87:FAC8)", 0x03FAC8, 0x040000,
            "ISSDNative/issd_mod_rom.c ROM_FREE_BANK87 0x3FAC8, 1336 bytes "
            "extended stadium names write into - pack free space", free=True),
@@ -150,39 +131,40 @@ KNOWN_REGIONS = (
            "36 x 31 bytes (label, ten positions, ten roles)"),
 )
 
-# Reported separately because they are structural: the loader reads these to
-# decide whether to accept the image at all.
 HEADER_FIELDS = (
-    ("title", 0x7FC0, 0x7FD5),
-    ("mapping (LoROM bit)", 0x7FD5, 0x7FD6),
-    ("cartridge type", 0x7FD6, 0x7FD7),
-    ("ROM size", 0x7FD7, 0x7FD8),
-    ("SRAM size", 0x7FD8, 0x7FD9),
-    ("country", 0x7FD9, 0x7FDA),
-    ("license", 0x7FDA, 0x7FDB),
-    ("version", 0x7FDB, 0x7FDC),
-    ("checksum complement", 0x7FDC, 0x7FDE),
-    ("checksum", 0x7FDE, 0x7FE0),
-    ("vector table", 0x7FE0, 0x8000),
+    ("title", 0x00, 0x15),
+    ("mapping", 0x15, 0x16),
+    ("cartridge type", 0x16, 0x17),
+    ("ROM size", 0x17, 0x18),
+    ("SRAM size", 0x18, 0x19),
+    ("country", 0x19, 0x1A),
+    ("license", 0x1A, 0x1B),
+    ("version", 0x1B, 0x1C),
+    ("checksum complement", 0x1C, 0x1E),
+    ("checksum", 0x1E, 0x20),
+    ("vector table", 0x20, 0x40),
 )
 
 
 # --- IPS ------------------------------------------------------------------
 
 def changed_spans(base, hack, gap=MERGE_GAP):
-    """Ranges that differ, adjacent runs merged across at most `gap` bytes."""
-    if len(base) != len(hack):
-        raise ConversionError("the diff needs two images of the same size")
-    n = len(base)
+    """Ranges that differ (plus any expanded tail), merged across `gap` bytes."""
+    common = min(len(base), len(hack))
     spans = []
-    i = _next_diff(base, hack, 0, n)
-    while i < n:
+    i = _next_diff(base, hack, 0, common)
+    while i < common:
         start = last = i
-        i = _next_diff(base, hack, i + 1, n)
-        while i < n and i - last - 1 <= gap:
+        i = _next_diff(base, hack, i + 1, common)
+        while i < common and i - last - 1 <= gap:
             last = i
-            i = _next_diff(base, hack, i + 1, n)
+            i = _next_diff(base, hack, i + 1, common)
         spans.append((start, last + 1))
+    if len(hack) > len(base):
+        if spans and len(base) - spans[-1][1] <= gap:
+            spans[-1] = (spans[-1][0], len(hack))
+        else:
+            spans.append((len(base), len(hack)))
     return spans
 
 
@@ -200,23 +182,37 @@ def _next_diff(base, hack, i, n, block=4096):
 
 
 def make_ips(base, hack, gap=MERGE_GAP):
-    """A canonical IPS from `base` to `hack`: literals plus RLE for long runs."""
-    if len(base) != len(hack):
-        raise ConversionError("the diff needs two images of the same size")
+    """A canonical IPS from `base` to `hack` (supports expansion up to 8 MB)."""
+    if len(hack) > MAX_CARTRIDGE_SIZE:
+        raise ConversionError(
+            "hack image is %d bytes; maximum supported size is %d bytes (8 MB)"
+            % (len(hack), MAX_CARTRIDGE_SIZE))
     out = bytearray(b"PATCH")
     for start, end in changed_spans(base, hack, gap):
         for kind, a, b in _chunks(hack, start, end):
             if kind == "rle":
+                if a == IPS_EOF_OFFSET:
+                    # Emit one literal byte at 0x454F45 so the record offset
+                    # never collides with the 3-byte b"EOF" sentinel.
+                    out += (a - 1).to_bytes(3, "big") + (2).to_bytes(2, "big")
+                    out += hack[a - 1:a + 1]
+                    a += 1
+                    if a >= b:
+                        continue
                 out += a.to_bytes(3, "big") + b"\x00\x00"
                 out += (b - a).to_bytes(2, "big") + bytes((hack[a],))
             else:
                 at = a
                 while at < b:
+                    if at == IPS_EOF_OFFSET:
+                        at -= 1
                     size = min(b - at, MAX_RECORD)
                     out += at.to_bytes(3, "big") + size.to_bytes(2, "big")
                     out += hack[at:at + size]
                     at += size
     out += b"EOF"
+    if len(hack) < len(base):
+        out += len(hack).to_bytes(3, "big")
     return bytes(out)
 
 
@@ -245,7 +241,7 @@ def _chunks(hack, start, end):
 
 
 def apply_ips(base, patch):
-    """Apply IPS to `base`, refusing everything the C loader refuses."""
+    """Apply IPS to `base`, supporting expansion up to 8 MB and truncation."""
     if not patch.startswith(b"PATCH"):
         raise ConversionError("not an IPS patch: it does not start with PATCH")
     out = bytearray(base)
@@ -266,10 +262,12 @@ def apply_ips(base, patch):
                 raise ConversionError(
                     "IPS payload at %d is truncated" % pos)
             end = offset + size
-            if end > IMAGE_SIZE:
+            if end > MAX_CARTRIDGE_SIZE:
                 raise ConversionError(
-                    "IPS writes to 0x%06X, past the 2 MB image limit; the "
-                    "image would expand, which is unsupported" % (end - 1))
+                    "IPS writes to 0x%06X, past the 8 MB cartridge limit"
+                    % (end - 1))
+            if end > len(out):
+                out.extend(b"\x00" * (end - len(out)))
             out[offset:end] = patch[pos:pos + size]
             pos += size
         else:
@@ -283,60 +281,260 @@ def apply_ips(base, patch):
                 raise ConversionError(
                     "IPS RLE record at 0x%06X has a zero run length" % offset)
             end = offset + run
-            if end > IMAGE_SIZE:
+            if end > MAX_CARTRIDGE_SIZE:
                 raise ConversionError(
-                    "IPS fills to 0x%06X, past the 2 MB image limit; the "
-                    "image would expand, which is unsupported" % (end - 1))
+                    "IPS fills to 0x%06X, past the 8 MB cartridge limit"
+                    % (end - 1))
+            if end > len(out):
+                out.extend(b"\x00" * (end - len(out)))
             out[offset:end] = bytes((fill,)) * run
     if not saw_eof:
         raise ConversionError(
             "the IPS ends before its EOF marker (truncated patch); the "
             "loader refuses this, so the converter does too")
-    if pos != len(patch):
+    trailing = len(patch) - pos
+    if trailing == 3:
+        trunc_size = int.from_bytes(patch[pos:pos + 3], "big")
+        if not (MIN_CARTRIDGE_SIZE <= trunc_size <= MAX_CARTRIDGE_SIZE):
+            raise ConversionError(
+                "IPS truncation to %d bytes is outside the supported cartridge "
+                "size range" % trunc_size)
+        if trunc_size < len(out):
+            del out[trunc_size:]
+        elif trunc_size > len(out):
+            out.extend(b"\x00" * (trunc_size - len(out)))
+    elif trailing != 0:
         raise ConversionError(
-            "%d byte(s) of data after the IPS EOF marker" % (len(patch) - pos))
-    if len(out) != IMAGE_SIZE:
+            "%d byte(s) of data after the IPS EOF marker" % trailing)
+    if not (MIN_CARTRIDGE_SIZE <= len(out) <= MAX_CARTRIDGE_SIZE):
         raise ConversionError(
-            "the patched image is %d bytes; the loader requires exactly %d"
-            % (len(out), IMAGE_SIZE))
+            "the patched image is %d bytes; supported size is %d to %d bytes"
+            % (len(out), MIN_CARTRIDGE_SIZE, MAX_CARTRIDGE_SIZE))
     return bytes(out)
+
+
+# --- BPS v1 ----------------------------------------------------------------
+
+def _bps_read_vlq(patch, pos, end):
+    data = 0
+    shift = 1
+    for _ in range(10):
+        if pos >= end:
+            raise ConversionError("BPS patch stream is truncated")
+        x = patch[pos]
+        pos += 1
+        data += (x & 0x7F) * shift
+        if x & 0x80:
+            return data, pos
+        shift <<= 7
+        data += shift
+    raise ConversionError("BPS VLQ integer is malformed")
+
+
+def apply_bps(base, patch):
+    """Apply a BPS v1 patch to `base` with full CRC-32 verification."""
+    if len(patch) < 16 or not patch.startswith(b"BPS1"):
+        raise ConversionError("not a BPS v1 patch: missing BPS1 signature")
+    expected_patch_crc = int.from_bytes(patch[-4:], "little")
+    actual_patch_crc = zlib.crc32(patch[:-4]) & 0xFFFFFFFF
+    if actual_patch_crc != expected_patch_crc:
+        raise ConversionError("BPS patch CRC-32 mismatch (corrupted patch)")
+
+    expected_src_crc = int.from_bytes(patch[-12:-8], "little")
+    expected_tgt_crc = int.from_bytes(patch[-8:-4], "little")
+    actual_src_crc = zlib.crc32(base) & 0xFFFFFFFF
+    if actual_src_crc != expected_src_crc:
+        raise ConversionError(
+            "BPS source CRC-32 (%08x) does not match retail base (%08x)"
+            % (expected_src_crc, actual_src_crc))
+
+    body_end = len(patch) - 12
+    pos = 4
+    src_size, pos = _bps_read_vlq(patch, pos, body_end)
+    tgt_size, pos = _bps_read_vlq(patch, pos, body_end)
+    meta_size, pos = _bps_read_vlq(patch, pos, body_end)
+    if src_size != len(base):
+        raise ConversionError(
+            "BPS expects a %d-byte source ROM; retail is %d bytes"
+            % (src_size, len(base)))
+    if not (MIN_CARTRIDGE_SIZE <= tgt_size <= MAX_CARTRIDGE_SIZE):
+        raise ConversionError(
+            "BPS target size %d is outside the supported %d..%d byte range"
+            % (tgt_size, MIN_CARTRIDGE_SIZE, MAX_CARTRIDGE_SIZE))
+    if pos + meta_size > body_end:
+        raise ConversionError("BPS metadata extends past end of patch")
+    pos += meta_size
+
+    out = bytearray(tgt_size)
+    out_off = 0
+    src_rel = 0
+    tgt_rel = 0
+    while pos < body_end:
+        action, pos = _bps_read_vlq(patch, pos, body_end)
+        cmd = action & 3
+        length = (action >> 2) + 1
+        if out_off + length > tgt_size:
+            raise ConversionError("BPS action writes past declared target size")
+        if cmd == 0:
+            if out_off + length > len(base):
+                raise ConversionError("BPS SourceRead runs past base ROM")
+            out[out_off:out_off + length] = base[out_off:out_off + length]
+            out_off += length
+        elif cmd == 1:
+            if pos + length > body_end:
+                raise ConversionError("BPS TargetRead payload is truncated")
+            out[out_off:out_off + length] = patch[pos:pos + length]
+            pos += length
+            out_off += length
+        elif cmd == 2:
+            d, pos = _bps_read_vlq(patch, pos, body_end)
+            src_rel += -(d >> 1) if (d & 1) else (d >> 1)
+            if src_rel < 0 or src_rel + length > len(base):
+                raise ConversionError("BPS SourceCopy offset is out of bounds")
+            out[out_off:out_off + length] = base[src_rel:src_rel + length]
+            src_rel += length
+            out_off += length
+        else:
+            d, pos = _bps_read_vlq(patch, pos, body_end)
+            tgt_rel += -(d >> 1) if (d & 1) else (d >> 1)
+            if tgt_rel < 0 or tgt_rel >= out_off:
+                raise ConversionError("BPS TargetCopy offset is out of bounds")
+            for _ in range(length):
+                out[out_off] = out[tgt_rel]
+                out_off += 1
+                tgt_rel += 1
+
+    if out_off != tgt_size:
+        raise ConversionError(
+            "BPS produced %d bytes; header declared %d" % (out_off, tgt_size))
+    result = bytes(out)
+    actual_tgt_crc = zlib.crc32(result) & 0xFFFFFFFF
+    if actual_tgt_crc != expected_tgt_crc:
+        raise ConversionError(
+            "BPS target CRC-32 mismatch (%08x != %08x)"
+            % (actual_tgt_crc, expected_tgt_crc))
+    return result
+
+
+def apply_patch(base, patch):
+    """Apply an IPS or BPS patch to `base`; returns (image, format_ext)."""
+    if patch.startswith(b"BPS1"):
+        return apply_bps(base, patch), ".bps"
+    if patch.startswith(b"PATCH"):
+        return apply_ips(base, patch), ".ips"
+    raise ConversionError(
+        "unrecognized patch format: expected PATCH (IPS) or BPS1 (BPS)")
 
 
 # --- images and the base ---------------------------------------------------
 
 def normalize_image(data, label="image"):
-    """Return (headerless 2 MB image, whether a copier header was dropped)."""
-    if len(data) == IMAGE_SIZE:
-        return data, False
-    if len(data) == IMAGE_SIZE + HEADER_SIZE:
-        return data[HEADER_SIZE:], True
-    if len(data) > IMAGE_SIZE:
+    """Return (headerless image, whether a 512-byte copier header was dropped)."""
+    headered = False
+    if (len(data) >= MIN_CARTRIDGE_SIZE + HEADER_SIZE
+            and len(data) % 1024 == HEADER_SIZE):
+        data = data[HEADER_SIZE:]
+        headered = True
+    if len(data) < MIN_CARTRIDGE_SIZE or len(data) > MAX_CARTRIDGE_SIZE:
         raise ConversionError(
-            "%s is %d bytes; it expands past the 2 MB image limit (%d). "
-            "Expanded ROM hacks are unsupported."
-            % (label, len(data), IMAGE_SIZE))
-    raise ConversionError(
-        "%s is %d bytes; expected exactly %d (headerless) or %d "
-        "(512-byte copier header)"
-        % (label, len(data), IMAGE_SIZE, IMAGE_SIZE + HEADER_SIZE))
+            "%s is %d bytes; supported cartridge size is %d to %d bytes "
+            "(32 KB to 8 MB, headerless or with a 512-byte copier header)."
+            % (label, len(data), MIN_CARTRIDGE_SIZE, MAX_CARTRIDGE_SIZE))
+    return data, headered
+
+
+def _score_snes_header(image, loc, kind):
+    if loc + 0x40 > len(image):
+        return None
+    mapping = image[loc + 0x15]
+    speed = mapping >> 4
+    mode = mapping & 0x0F
+    cart_type = image[loc + 0x16]
+    coproc = cart_type >> 4
+    chips = cart_type & 0x0F
+    region = image[loc + 0x19]
+    comp = image[loc + 0x1C] | (image[loc + 0x1D] << 8)
+    csum = image[loc + 0x1E] | (image[loc + 0x1F] << 8)
+    reset_vec = image[loc + 0x3C] | (image[loc + 0x3D] << 8)
+
+    if kind == "LoROM":
+        if (mode & 1) != 0 or mode == 5:
+            return None
+    elif kind == "HiROM":
+        if mode != 1:
+            return None
+    else:
+        if mode != 5:
+            return None
+    if speed not in (2, 3):
+        return None
+
+    score = 10
+    if coproc <= 5 or coproc >= 0xE:
+        score += 5
+    if chips <= 6 or chips in (9, 0xA):
+        score += 5
+    if region <= 0x14:
+        score += 5
+    if ((csum + comp) & 0xFFFF) == 0xFFFF:
+        score += 8
+    score += 8 if reset_vec >= 0x8000 else -4
+    ascii_chars = sum(1 for b in image[loc:loc + 21] if 0x20 <= b < 0x7F)
+    if ascii_chars >= 16:
+        score += 4
+    if kind == "ExHiROM":
+        score += 4
+    return score
+
+
+def detect_cartridge_layout(image):
+    """Return (layout_name, header_offset) or (None, None) if invalid."""
+    best = None
+    for kind, loc in (("LoROM", 0x7FC0), ("HiROM", 0xFFC0),
+                      ("ExHiROM", 0x40FFC0)):
+        score = _score_snes_header(image, loc, kind)
+        if score is not None and (best is None or score > best[0]):
+            best = (score, kind, loc)
+    if best is None:
+        return None, None
+    return best[1], best[2]
+
+
+def _cart_type_supported(image, loc, cart_type):
+    if cart_type in (0x00, 0x01, 0x02):
+        return True
+    if cart_type in (0x13, 0x14, 0x15, 0x1A):
+        return True
+    if cart_type in (0x32, 0x34, 0x35):
+        return True
+    if cart_type in (0x43, 0x45):
+        return True
+    if (cart_type >> 4) == 0x0F and loc >= 1 and image[loc - 1] == 0x10:
+        return True
+    return False
 
 
 def validate_image(image, label="image"):
-    """The structural checks the loader applies to every substituted image."""
-    if len(image) != IMAGE_SIZE:
+    """Structural checks matching ISSDNative/issd_cartridge.c."""
+    if not (MIN_CARTRIDGE_SIZE <= len(image) <= MAX_CARTRIDGE_SIZE):
         raise ConversionError(
-            "%s is %d bytes; the loader requires exactly %d"
-            % (label, len(image), IMAGE_SIZE))
-    mapping = image[MAPPING_BYTE]
-    if mapping & 0x01:
+            "%s is %d bytes; supported cartridge size is %d to %d bytes"
+            % (label, len(image), MIN_CARTRIDGE_SIZE, MAX_CARTRIDGE_SIZE))
+    if (len(image) >= MIN_CARTRIDGE_SIZE + HEADER_SIZE
+            and len(image) % 0x8000 == HEADER_SIZE):
         raise ConversionError(
-            "%s is not LoROM: mapping byte 0x7FD5 is 0x%02X (bit 0 set). "
-            "The loader only accepts LoROM images." % (label, mapping))
-    cart = image[CART_TYPE_BYTE]
-    if cart != 0x00:
+            "%s appears to still carry a 512-byte copier header" % label)
+    layout, loc = detect_cartridge_layout(image)
+    if layout is None:
         raise ConversionError(
-            "%s is not ROM-only: cartridge type byte 0x7FD6 is 0x%02X. "
-            "The loader accepts only type 0x00." % (label, cart))
+            "%s has no valid LoROM, HiROM or ExHiROM cartridge header "
+            "(0x7FD5=0x%02X)" % (label, image[0x7FD5]))
+    cart_type = image[loc + 0x16]
+    if not _cart_type_supported(image, loc, cart_type):
+        raise ConversionError(
+            "%s cartridge type 0x%02X claims an unsupported coprocessor"
+            % (label, cart_type))
+    return layout, loc
 
 
 def load_base(path=None):
@@ -375,7 +573,7 @@ def load_base(path=None):
     return path, data
 
 
-# --- the hybrid-engine classifier ------------------------------------------
+# --- region classifier -----------------------------------------------------
 
 def pc_to_file(pc):
     """LoROM PC -> file offset, including the bank-$80 mirror."""
@@ -401,7 +599,6 @@ def load_deny_pcs(path=None):
 
 
 def deny_map(pcs):
-    """{file offset: [PCs]} so the report can name what makes a range live."""
     mapped = {}
     for pc in pcs:
         mapped.setdefault(pc_to_file(pc), []).append(pc)
@@ -411,17 +608,18 @@ def deny_map(pcs):
 
 
 def classify_span(start, end, deny=None, deny_label=None):
-    """(category, details) for a file-offset range: interpreted, known, else."""
+    """(category, details) for a file-offset range."""
     deny = deny or {}
     label = deny_label or DENY_LIST.name
+    if start >= RETAIL_SIZE:
+        return "code_or_expanded", ["expanded cartridge bank past 2 MB (executed via interpreter-everywhere mode)"]
     boot = start < BOOT_AREA[1] and end > BOOT_AREA[0]
     live = [pc for offset, pcs in deny.items() if start <= offset < end
             for pc in pcs]
     if boot or live:
         detail = []
         if boot:
-            detail.append("boot/NMI area (file 0x000000..0x0001FF; $80:8000 "
-                          "reset and $80:80E0 NMI run interpreted)")
+            detail.append("boot/NMI area (file 0x000000..0x0001FF; executes interpreted)")
         if live:
             detail.append("deny-listed PC%s in %s: %s"
                           % ("" if len(live) == 1 else "s", label,
@@ -435,7 +633,7 @@ def classify_span(start, end, deny=None, deny_label=None):
     if touched:
         return "known", ["%s [%s]" % (region.name, region.citation)
                          for region in touched]
-    return "unknown", ["no known table here"]
+    return "code_or_expanded", ["modified code, graphics or relocated data (executed via interpreter-everywhere mode)"]
 
 
 # --- the report ------------------------------------------------------------
@@ -451,30 +649,53 @@ def _hexdump(data):
     return " ".join("%02X" % byte for byte in data)
 
 
-def _header_changes(base, image):
+def _header_changes(base, image, header_loc):
     lines = []
-    for name, start, end in HEADER_FIELDS:
-        if base[start:end] == image[start:end]:
+    for name, rel_start, rel_end in HEADER_FIELDS:
+        start = header_loc + rel_start
+        end = header_loc + rel_end
+        new = image[start:end]
+        old = base[start:end] if end <= len(base) else b""
+        if old == new:
             continue
-        old, new = base[start:end], image[start:end]
         lines.append("- 0x%06X..0x%06X %s: %s -> %s"
-                     % (start, end - 1, name, _hexdump(old),
-                        _hexdump(new)))
+                     % (start, end - 1, name,
+                        _hexdump(old) if old else "(new)", _hexdump(new)))
     return lines
 
 
+def _span_changed_bytes(start, end, base, image):
+    common_end = min(end, len(base), len(image))
+    changed = 0
+    if start < common_end:
+        changed += sum(1 for a, b in zip(base[start:common_end],
+                                         image[start:common_end]) if a != b)
+    if end > len(base):
+        changed += end - max(start, len(base))
+    return changed
+
+
 def _span_line(start, end, base, image, detail):
-    changed = sum(1 for a, b in zip(base[start:end], image[start:end])
-                  if a != b)
+    changed = _span_changed_bytes(start, end, base, image)
     return "- 0x%06X..0x%06X (%d byte%s changed): %s" % (
         start, end - 1, changed, "" if changed == 1 else "s", "; ".join(detail))
 
 
-def build_report(*, name, input_label, ips_name, base_path, base, image,
-                 patch, deny_path, deny_pcs, headered):
+def _cart_type_label(cart_type):
+    labels = {
+        0x00: "0x00 (ROM-only)",
+        0x01: "0x01 (ROM + RAM)",
+        0x02: "0x02 (ROM + SRAM + Battery)",
+    }
+    return labels.get(cart_type, "0x%02X" % cart_type)
+
+
+def build_report(*, name, input_label, patch_name, patch_format, base_path,
+                 base, image, patch, deny_path, deny_pcs, headered,
+                 layout, header_loc):
     spans = changed_spans(base, image)
     deny = deny_map(deny_pcs)
-    buckets = {"interpreted": [], "known": [], "unknown": []}
+    buckets = {"interpreted": [], "known": [], "code_or_expanded": []}
     free_hits = []
     for start, end in spans:
         category, detail = classify_span(start, end, deny,
@@ -485,69 +706,66 @@ def build_report(*, name, input_label, ips_name, base_path, base, image,
             if free:
                 detail = list(detail)
                 detail.append("occupied: pack free space at risk - regular "
-                              "packs that write here now refuse (ruling 5)")
+                              "packs that write here now refuse")
                 free_hits.append((start, end, free))
         buckets[category].append((start, end, detail))
 
-    records = _count_records(patch)
-    changed_bytes = sum(1 for a, b in zip(base, image) if a != b)
+    changed_bytes = sum(_span_changed_bytes(s, e, base, image) for s, e in spans)
+    if len(image) < len(base):
+        changed_bytes += len(base) - len(image)
 
     out = []
     out.append("# %s - cartridge compatibility report" % name)
     out.append("")
     out.append(
-        "`tools/convert_rom_hack.py` diffed `%s` against the retail base "
-        "`%s` (sha256 `%s`)."
+        "`tools/convert_rom_hack.py` built this pack from `%s` against the "
+        "retail base `%s` (sha256 `%s`)."
         % (input_label, base_path.name, hashlib.sha256(base).hexdigest()))
     out.append("")
+    if patch_format == ".ips":
+        records = _count_records(patch)
+        patch_desc = "`%s` holds %d IPS record%s" % (
+            patch_name, records, "" if records == 1 else "s")
+    else:
+        patch_desc = "`%s` is a %s-byte BPS v1 patch" % (
+            patch_name, "{:,}".format(len(patch)))
+    cart_type = image[header_loc + 0x16]
     out.append(
-        "Result: %s bytes, sha256 `%s`; `%s` holds %d IPS record%s "
-        "covering %d changed byte%s."
-        % ("{:,}".format(len(image)), hashlib.sha256(image).hexdigest(),
-           ips_name, records, "" if records == 1 else "s",
+        "Result: %s bytes (%s, %s), sha256 `%s`; %s covering %d changed byte%s."
+        % ("{:,}".format(len(image)), layout, _cart_type_label(cart_type),
+           hashlib.sha256(image).hexdigest(), patch_desc,
            changed_bytes, "" if changed_bytes == 1 else "s"))
     if headered:
         out.append("")
         out.append("The input carried a 512-byte copier header; it was "
-                   "dropped, so the pack holds a headerless image (ruling 2).")
+                   "dropped, so the pack targets a headerless image.")
     out.append("")
-    if deny_pcs:
-        out.append("Deny list: `%s` (%d PC%s -> %d live file offset%s)."
-                   % (_display_path(deny_path), len(deny_pcs),
-                      "" if len(deny_pcs) == 1 else "s", len(deny),
-                      "" if len(deny) == 1 else "s"))
-    else:
-        out.append("Deny list: `%s` is absent or empty, so only boot and NMI "
-                   "are treated as live." % _display_path(deny_path))
+    out.append("Execution mode: **interpreter-everywhere** — ISSD Native runs "
+               "cartridge packs directly from cartridge bytes with precompiled "
+               "retail AOT bounces disabled, so modified code, relocated "
+               "tables, expanded banks (up to 8 MB), LoROM/HiROM/ExHiROM "
+               "mappings and battery SRAM all take effect.")
     out.append("")
-    if not changed_bytes:
+    if not changed_bytes and len(image) == len(base):
         out.append("This image is byte-identical to the retail cartridge, so "
                    "the pack changes nothing. Check that the hack was saved.")
         out.append("")
     out.append("## Summary")
     out.append("")
-    out.append("This is a best-effort map of file offsets, not a promise about "
-               "any particular hack.")
-    out.append("")
     out.append("| Category | Regions | Changed bytes |")
     out.append("|---|---|---|")
-    labels = (("interpreted", "Interpreted - changes take effect (live)"),
-              ("known", "Known data - honored"),
-              ("unknown", "Not guaranteed - precompiled engine"))
+    labels = (("interpreted", "Boot / NMI / deny-listed routines (live)"),
+              ("known", "Known ISSD data tables (live)"),
+              ("code_or_expanded", "Modified code, graphics, relocated or expanded data (live via interpreter)"))
     for key, label in labels:
         rows = buckets[key]
         out.append("| %s | %d | %d |"
                    % (label, len(rows),
-                      sum(1 for start, end, _ in rows
-                          for a, b in zip(base[start:end], image[start:end])
-                          if a != b)))
+                      sum(_span_changed_bytes(s, e, base, image)
+                          for s, e, _ in rows)))
     out.append("")
 
-    out.append("## Interpreted - changes take effect (live)")
-    out.append("")
-    out.append("Boot (`$80:8000`), NMI (`$80:80E0`) and the routines in the "
-               "deny list run from the cartridge bytes in this build, so a "
-               "change here takes effect.")
+    out.append("## Interpreted - boot, NMI & deny-listed routines (live)")
     out.append("")
     if buckets["interpreted"]:
         out.extend(_span_line(start, end, base, image, detail)
@@ -558,10 +776,6 @@ def build_report(*, name, input_label, ips_name, base_path, base, image,
 
     out.append("## Known data - honored")
     out.append("")
-    out.append("These tables are read from the image at run time, so a hack's "
-               "bytes here are used. Extents come from "
-               "`ISSDNative/issd_mod_rom.c` and `docs/REVERSE_ENGINEERING.md`.")
-    out.append("")
     if buckets["known"]:
         out.extend(_span_line(start, end, base, image, detail)
                    for start, end, detail in buckets["known"])
@@ -569,38 +783,30 @@ def build_report(*, name, input_label, ips_name, base_path, base, image,
         out.append("_None._")
     out.append("")
 
-    out.append("## Not guaranteed - precompiled engine")
+    out.append("## Modified code, relocated & expanded regions (live via interpreter)")
     out.append("")
-    out.append("Changed code here is ignored: the precompiled C carries its own "
-               "copy, and an immediate that lives in a recompiled body is not "
-               "in the ROM any more. Relocated data is still read from its "
-               "original addresses. A routine at an unknown address may still "
-               "run interpreted if a live routine calls into it, which a "
-               "file-offset map cannot see.")
+    out.append("All code and relocated or expanded data in this cartridge pack "
+               "executes through the 65816 interpreter directly from the "
+               "patched image rather than precompiled retail C.")
     out.append("")
-    if buckets["unknown"]:
+    if buckets["code_or_expanded"]:
         out.extend(_span_line(start, end, base, image, detail)
-                   for start, end, detail in buckets["unknown"])
+                   for start, end, detail in buckets["code_or_expanded"])
     else:
         out.append("_None._")
     out.append("")
 
     out.append("## Cartridge header")
     out.append("")
-    header = _header_changes(base, image)
+    header = _header_changes(base, image, header_loc)
     if header:
-        out.append("The header is structural: the loader reads it before it "
-                   "accepts the image. These fields changed and were checked "
-                   "against the loader's rules.")
+        out.append("Header location: 0x%06X (%s, cart type %s)."
+                   % (header_loc, layout, _cart_type_label(cart_type)))
         out.append("")
         out.extend(header)
-        out.append("")
-        out.append("Mapping is LoROM (bit 0 clear) and the cartridge type is "
-                   "0x00 (ROM-only), or the converter would have refused the "
-                   "image.")
     else:
         out.append("Unchanged: 2 MB, LoROM, ROM-only; title, mapping, "
-                   "cartridge type, size and checksum are the retail image's.")
+                   "cartridge type, size and checksum match the retail image.")
     out.append("")
 
     out.append("## Pack free space")
@@ -609,7 +815,7 @@ def build_report(*, name, input_label, ips_name, base_path, base, image,
         out.append("Regular packs write added teams, tone-1 palettes and "
                    "extended stadiums into the runs below. This hack occupies "
                    "part of one, so those writes will refuse rather than "
-                   "overwrite hack content (ruling 5).")
+                   "overwrite hack content.")
         out.append("")
         for start, end, names in free_hits:
             out.append("- 0x%06X..0x%06X: %s - occupied: pack free space at "
@@ -619,33 +825,31 @@ def build_report(*, name, input_label, ips_name, base_path, base, image,
                    "into.")
     out.append("")
 
-    out.append("## Limits")
+    out.append("## Notes")
     out.append("")
     out.append("- Saves are scoped to the cartridge image. A current-build save "
                "(campaign, quick or manual) made without this hack refuses to "
                "load under it, and the reverse is equally refused.")
-    out.append("- A legacy raw save from an older build carries no image "
-               "identity; it loads only after the explicit legacy "
-               "confirmation, so check which cartridge you were playing.")
     out.append("- The retail password bridge sees a different image hash and "
                "disables itself; that is non-fatal.")
+    out.append("- Retail-PC gameplay tweaks, bug fixes and independent stadium "
+               "hooks automatically disable while a cartridge pack is active "
+               "so they never interfere with modified code.")
     out.append("- A pack carries the patch, not the cartridge: the user's own "
                "verified retail ROM is required and stays theirs.")
-    out.append("- Changed runs closer than %d bytes are reported as one "
-               "region, so a small edit next to a table shares its category."
-               % MERGE_GAP)
     out.append("")
     return "\n".join(out)
 
 
 def _count_records(patch):
-    if not patch.startswith(b"PATCH") or not patch.endswith(b"EOF"):
+    if not patch.startswith(b"PATCH"):
         return 0
     count = 0
     pos = 5
-    end = len(patch) - 3
-    while pos < end:
-        if pos + 5 > end:
+    while pos + 3 <= len(patch):
+        if patch[pos:pos + 3] == b"EOF":
+            return count
+        if pos + 5 > len(patch):
             return count
         size = int.from_bytes(patch[pos + 3:pos + 5], "big")
         pos += 5
@@ -663,14 +867,16 @@ def slugify(name):
     return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
 
 
-def convert(*, rom=None, ips=None, name=None, author=None, version=None,
-            out=None, base=None):
-    """Write `<out>.json`, `<out>/<slug>.ips` and `<out>/REPORT.md`.
+def convert(*, rom=None, ips=None, bps=None, patch=None, name=None,
+            author=None, version=None, out=None, base=None):
+    """Write `<out>.json`, `<out>/<slug>.ips|.bps` and `<out>/REPORT.md`.
 
     Returns the pack JSON path. Nothing is written if any check fails.
     """
-    if (rom is None) == (ips is None):
-        raise ConversionError("give exactly one of --rom or --ips")
+    sources = [x for x in (rom, ips, bps, patch) if x is not None]
+    if len(sources) != 1:
+        raise ConversionError(
+            "give exactly one of --rom, --ips, --bps, or --patch")
     if not name or not name.strip():
         raise ConversionError("--name is required")
     slug = slugify(name)
@@ -681,6 +887,8 @@ def convert(*, rom=None, ips=None, name=None, author=None, version=None,
 
     base_path, base_data = load_base(base)
 
+    patch_bytes = None
+    patch_ext = ".ips"
     if rom is not None:
         try:
             raw = Path(rom).read_bytes()
@@ -691,36 +899,55 @@ def convert(*, rom=None, ips=None, name=None, author=None, version=None,
         if headered:
             input_label += " (512-byte copier header dropped)"
     else:
+        patch_path = Path(ips or bps or patch)
         try:
-            raw = Path(ips).read_bytes()
+            raw = patch_path.read_bytes()
         except OSError as exc:
-            raise ConversionError("cannot read %s: %s" % (ips, exc))
-        image = apply_ips(base_data, raw)
+            raise ConversionError("cannot read %s: %s" % (patch_path, exc))
+        if bps is not None:
+            image = apply_bps(base_data, raw)
+            patch_ext = ".bps"
+            patch_bytes = raw
+        elif ips is not None and raw.startswith(b"PATCH"):
+            image = apply_ips(base_data, raw)
+            patch_ext = ".ips"
+        else:
+            image, patch_ext = apply_patch(base_data, raw)
+            if patch_ext == ".bps":
+                patch_bytes = raw
         headered = False
-        input_label = Path(ips).name
+        input_label = patch_path.name
 
-    validate_image(image, input_label)
+    layout, header_loc = validate_image(image, input_label)
 
-    patch = make_ips(base_data, image)
-    if apply_ips(base_data, patch) != image:
-        raise ConversionError(
-            "internal error: the IPS produced does not round-trip to the "
-            "hack; nothing was written")
+    if patch_ext == ".bps" and patch_bytes is not None:
+        if apply_bps(base_data, patch_bytes) != image:
+            raise ConversionError(
+                "internal error: BPS patch did not round-trip; nothing written")
+    else:
+        patch_ext = ".ips"
+        patch_bytes = make_ips(base_data, image)
+        if apply_ips(base_data, patch_bytes) != image:
+            raise ConversionError(
+                "internal error: the IPS produced does not round-trip to the "
+                "hack; nothing was written")
 
     out_dir = Path(out) if out is not None else Path("mods") / slug
     pack_json = out_dir.parent / (out_dir.name + ".json")
-    ips_name = out_dir.name + ".ips"
+    patch_name = out_dir.name + patch_ext
 
     deny_pcs = load_deny_pcs()
     report = build_report(
-        name=name.strip(), input_label=input_label, ips_name=ips_name,
-        base_path=base_path, base=base_data, image=image, patch=patch,
-        deny_path=DENY_LIST, deny_pcs=deny_pcs, headered=headered)
+        name=name.strip(), input_label=input_label, patch_name=patch_name,
+        patch_format=patch_ext, base_path=base_path, base=base_data,
+        image=image, patch=patch_bytes, deny_path=DENY_LIST,
+        deny_pcs=deny_pcs, headered=headered, layout=layout,
+        header_loc=header_loc)
 
     payload = {
         "name": name.strip(),
         "cartridge": {
-            "patch": "%s/%s" % (out_dir.name, ips_name),
+            "patch": "%s/%s" % (out_dir.name, patch_name),
             "sha256": hashlib.sha256(image).hexdigest(),
         },
     }
@@ -732,7 +959,7 @@ def convert(*, rom=None, ips=None, name=None, author=None, version=None,
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         pack_json.parent.mkdir(parents=True, exist_ok=True)
-        (out_dir / ips_name).write_bytes(patch)
+        (out_dir / patch_name).write_bytes(patch_bytes)
         (out_dir / "REPORT.md").write_text(report, encoding="utf-8")
         pack_json.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n",
@@ -747,17 +974,21 @@ def build_parser():
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--rom", metavar="HACK",
-                        help="a complete hack image (.sfc; a 512-byte copier "
-                             "header is dropped)")
+                        help="a complete hack image (.sfc/.smc, 32 KB..8 MB; "
+                             "a 512-byte copier header is dropped)")
     parser.add_argument("--ips", metavar="PATCH",
-                        help="an IPS patch to apply to the retail base")
+                        help="an IPS patch (including expanded ROMs up to 8 MB)")
+    parser.add_argument("--bps", metavar="PATCH",
+                        help="a BPS v1 patch to apply to the retail base")
+    parser.add_argument("--patch", metavar="PATCH",
+                        help="an IPS or BPS patch (auto-detected by header)")
     parser.add_argument("--name", required=True,
                         help="pack name shown in the menu")
     parser.add_argument("--author", help="pack author")
     parser.add_argument("--version", help="pack version")
     parser.add_argument("--out", metavar="DIR",
                         help="pack stem (default: mods/<slug>); writes "
-                             "DIR.json, DIR/<name>.ips and DIR/REPORT.md")
+                             "DIR.json, DIR/<name>.ips|.bps and DIR/REPORT.md")
     parser.add_argument("--base", metavar="ROM",
                         help="retail cartridge to diff against (default: "
                              "%r in the current directory)" % RETAIL_NAME)
@@ -768,8 +999,9 @@ def main(argv=None):
     args = build_parser().parse_args(argv)
     try:
         pack_json = convert(
-            rom=args.rom, ips=args.ips, name=args.name, author=args.author,
-            version=args.version, out=args.out, base=args.base)
+            rom=args.rom, ips=args.ips, bps=args.bps, patch=args.patch,
+            name=args.name, author=args.author, version=args.version,
+            out=args.out, base=args.base)
     except ConversionError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 1

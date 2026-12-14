@@ -187,17 +187,17 @@ typedef struct {
      * pack puts it last, which is what 'this one on top' means. */
     int         apply_order;
     /* A cartridge pack replaces the whole image. It names either
-     * `cartridge_image` (a complete 2 MB image beside the pack) or
-     * `cartridge_patch` (an IPS patch applied to the user's own verified
-     * retail ROM), never both - two sources would leave no honest answer
-     * which one to use. `cartridge_sha256` is optional and is the expected
-     * hash of the substituted image. Empty means absent.
+     * `cartridge_image` (a complete .sfc/.smc image beside the pack) or
+     * `cartridge_patch` (an .ips or .bps patch applied to the user's own
+     * verified retail ROM), never both - two sources would leave no honest
+     * answer which one to use. `cartridge_sha256` is optional and is the
+     * expected hash of the substituted headerless image. Empty means absent.
      *
      * Parsing only records the names; issd_mod_cartridge_resolve decides
      * which pack the enabled stack actually plays and nothing here reads a
      * byte of the file. */
-    char        cartridge_image[64];
-    char        cartridge_patch[64];
+    char        cartridge_image[128];
+    char        cartridge_patch[128];
     char        cartridge_sha256[73];  /* 64 hex digits and their terminator */
     int         team_count;
     IssdModTeam teams[ISSD_MAX_TEAMS_PER_PACK];

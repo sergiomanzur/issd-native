@@ -30,7 +30,9 @@ static void issd_save_set_context_extra(const uint8_t *digest) { has_extra=diges
 static uint32_t save_flags, password_flags;
 static unsigned configure_count, cache_resets, campaign_resets, continue_refreshes;
 static int native_enabled;
+static bool g_cartridge_hack_mode;
 static void IssdGameplayNativeBlock(void) {}
+static void IssdUpdateCartridgeExecutionMode(void) {}
 static void cpu_set_native_block_hook(void (*hook)(void)) { native_enabled = hook != NULL; }
 static void IssdConfigureGameplayHooks(void) { configure_count++; }
 static void issd_bugfix_keeper_begin_loop(void) {}

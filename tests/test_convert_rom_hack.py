@@ -178,7 +178,7 @@ def test_ips_mode_produces_the_same_image_and_report(base, tmp_path):
 
     report = (folder / "REPORT.md").read_text()
     assert "roster attributes" in report
-    assert "0x180000" in _section(report, "not guaranteed")
+    assert "0x180000" in _section(report, "Modified code")
 
 
 def test_a_headered_hack_is_normalized_before_the_diff(base, tmp_path):
@@ -213,7 +213,7 @@ def test_roster_change_is_reported_as_known_data(base, tmp_path):
     known = _section(report, "Known data")
     assert "0x050000" in known
     assert "roster attributes" in known.lower()
-    assert "0x050000" not in _section(report, "not guaranteed")
+    assert "0x050000" not in _section(report, "Modified code")
 
 
 def test_boot_change_is_reported_as_interpreted(base, tmp_path):
@@ -222,19 +222,18 @@ def test_boot_change_is_reported_as_interpreted(base, tmp_path):
     report = (folder / "REPORT.md").read_text()
     live = _section(report, "Interpreted")
     assert "0x000010" in live
-    assert "live" in live.lower()
+    assert "interpreted" in live.lower()
     assert "boot" in live.lower()
 
 
-def test_unknown_code_space_is_reported_as_not_guaranteed(base, tmp_path):
+def test_modified_code_space_is_reported_as_live_via_interpreter(base, tmp_path):
     hack = _hack(tmp_path, {0x180000: b"\x42\x43"})
     _, folder = _convert(tmp_path, rom=hack)
     report = (folder / "REPORT.md").read_text()
-    outside = _section(report, "not guaranteed")
-    assert "0x180000" in outside
-    assert "precompiled" in outside.lower()
-    assert "relocated data is still read from its original addresses" in \
-        " ".join(outside.lower().split())
+    assert "interpreter-everywhere" in report.lower()
+    code = _section(report, "Modified code")
+    assert "0x180000" in code
+    assert "interpreter" in code.lower()
     assert "0x180000" not in _section(report, "Known data")
 
 
@@ -294,24 +293,55 @@ def test_header_changes_are_reported_explicitly(base, tmp_path):
     assert "title" in header.lower()
 
 
-# --- the loader's refusals are the converter's refusals --------------------
+# --- expanded ROMs, HiROM, SRAM, BPS & refusals ----------------------------
 
-def test_an_image_past_two_megabytes_is_refused(base, tmp_path):
-    path = tmp_path / "big.sfc"
-    path.write_bytes(_base_bytes() + b"\x00" * 1024)
-    out = tmp_path / "mods" / "big"
-    with pytest.raises(conv.ConversionError, match="expand"):
-        conv.convert(rom=path, name="Big", out=out, base=base)
+def test_expanded_three_mb_rom_converts_and_round_trips(base, tmp_path):
+    data = bytearray(_base_bytes()) + b"\xAB" * (1024 * 1024)
+    data[0x7FD6] = 0x02  # SRAM + battery
+    data[0x280000:0x280008] = b"EXPANDED"
+    path = tmp_path / "big3mb.sfc"
+    path.write_bytes(bytes(data))
+    pack_json, folder = _convert(tmp_path, rom=path, name="Expanded 3MB")
+    ips = (folder / "test_hack.ips").read_bytes()
+    assert conv.apply_ips(base.read_bytes(), ips) == bytes(data)
+    report = (folder / "REPORT.md").read_text()
+    assert "3,145,728 bytes" in report
+    assert "SRAM" in report
+
+
+def test_ips_expansion_and_eof_offset_safety(base, tmp_path):
+    # Ensure IPS encoding handles expansion past 4.33 MB including exact
+    # offset 0x454F46 (ASCII "EOF") without prematurely terminating the patch.
+    data = bytearray(_base_bytes()) + bytearray(0x300000)  # 5 MB
+    data[0x454F46:0x454F4A] = b"SAFE"
+    patch = conv.make_ips(base.read_bytes(), bytes(data))
+    assert conv.apply_ips(base.read_bytes(), patch) == bytes(data)
+
+
+def test_an_image_past_eight_megabytes_is_refused(base, tmp_path):
+    path = tmp_path / "huge.sfc"
+    path.write_bytes(_base_bytes() + b"\x00" * (7 * 1024 * 1024))
+    out = tmp_path / "mods" / "huge"
+    with pytest.raises(conv.ConversionError, match="8 MB"):
+        conv.convert(rom=path, name="Huge", out=out, base=base)
     assert not out.with_suffix(".json").exists()
     assert not out.exists()
 
 
-def test_an_ips_that_writes_past_two_megabytes_is_refused(base, tmp_path):
-    # offset 0x1FFFFE, four bytes -> four past the last address
-    patch = (b"PATCH" + (0x1FFFFE).to_bytes(3, "big") +
-             (4).to_bytes(2, "big") + b"ABCD" + b"EOF")
-    with pytest.raises(conv.ConversionError, match="expand"):
-        conv.apply_ips(base.read_bytes(), patch)
+def test_a_hirom_with_sram_image_is_accepted(base, tmp_path):
+    data = bytearray(_base_bytes())
+    data[0x7FD5] = 0x00          # not a LoROM header
+    data[0xFFD5] = 0x31          # Fast HiROM
+    data[0xFFD6] = 0x02          # ROM + SRAM + Battery
+    data[0xFFFC] = 0x00
+    data[0xFFFD] = 0x80          # reset vector >= $8000
+    path = tmp_path / "hirom.sfc"
+    path.write_bytes(bytes(data))
+    pack_json, folder = _convert(tmp_path, rom=path, name="HiRom Hack")
+    report = (folder / "REPORT.md").read_text()
+    assert "HiROM" in report
+    assert conv.apply_ips(base.read_bytes(),
+                          (folder / "test_hack.ips").read_bytes()) == bytes(data)
 
 
 def test_a_truncated_ips_is_refused(base, tmp_path):
@@ -328,24 +358,57 @@ def test_data_after_the_eof_marker_is_refused(base, tmp_path):
         conv.apply_ips(base.read_bytes(), patch)
 
 
-def test_a_non_lorom_image_is_refused(base, tmp_path):
+def test_an_unsupported_coprocessor_is_refused(base, tmp_path):
     data = bytearray(_base_bytes())
-    data[0x7FD5] = 0x21          # HiROM bit set
-    path = tmp_path / "hirom.sfc"
-    path.write_bytes(bytes(data))
-    with pytest.raises(conv.ConversionError, match="LoROM"):
-        conv.convert(rom=path, name="HiRom", out=tmp_path / "mods" / "h",
-                     base=base)
-
-
-def test_a_non_rom_only_image_is_refused(base, tmp_path):
-    data = bytearray(_base_bytes())
-    data[0x7FD6] = 0x02          # a coprocessor claim
+    data[0x7FD6] = 0xF5          # unsupported coprocessor
     path = tmp_path / "co.sfc"
     path.write_bytes(bytes(data))
-    with pytest.raises(conv.ConversionError, match="ROM-only"):
+    with pytest.raises(conv.ConversionError, match="coprocessor"):
         conv.convert(rom=path, name="Co", out=tmp_path / "mods" / "c",
                      base=base)
+
+
+def test_bps_patch_mode_produces_a_valid_bps_pack(base, tmp_path):
+    import zlib
+    src = base.read_bytes()
+    tgt = bytearray(src) + b"\x77" * 65536
+    tgt[0x50000:0x50004] = b"BPS!"
+    tgt = bytes(tgt)
+
+    def vlq(v):
+        out = bytearray()
+        while True:
+            x = v & 0x7F
+            v >>= 7
+            if v == 0:
+                out.append(x | 0x80)
+                return bytes(out)
+            out.append(x)
+            v -= 1
+
+    body = bytearray(b"BPS1")
+    body += vlq(len(src)) + vlq(len(tgt)) + vlq(0)
+    body += vlq(((0x50000 - 1) << 2) | 0)              # SourceRead
+    body += vlq(((4 - 1) << 2) | 1) + b"BPS!"          # TargetRead
+    body += vlq(((len(src) - 0x50004 - 1) << 2) | 0)   # SourceRead
+    body += vlq(((1 - 1) << 2) | 1) + b"\x77"          # TargetRead 1 byte
+    body += vlq(((65536 - 2) << 2) | 3) + vlq(len(src) << 1)  # TargetCopy
+    body += (zlib.crc32(src) & 0xFFFFFFFF).to_bytes(4, "little")
+    body += (zlib.crc32(tgt) & 0xFFFFFFFF).to_bytes(4, "little")
+    body += (zlib.crc32(body) & 0xFFFFFFFF).to_bytes(4, "little")
+
+    bps_path = tmp_path / "hack.bps"
+    bps_path.write_bytes(bytes(body))
+    stem = tmp_path / "mods" / "bps_pack"
+    assert conv.main(["--bps", str(bps_path), "--name", "BPS Hack",
+                      "--out", str(stem), "--base", str(base)]) == 0
+    pack_json = stem.with_suffix(".json")
+    pack = json.loads(pack_json.read_text())
+    assert pack["cartridge"]["patch"] == "bps_pack/bps_pack.bps"
+    assert pack["cartridge"]["sha256"] == hashlib.sha256(tgt).hexdigest()
+    report = validate_mod.Report()
+    validate_mod.validate(str(pack_json), report)
+    assert not report.errors, report.errors
 
 
 def test_a_base_that_is_not_the_retail_image_is_refused(tmp_path, monkeypatch):

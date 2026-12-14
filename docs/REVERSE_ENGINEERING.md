@@ -24,22 +24,25 @@ This document tracks reverse-engineering findings, tooling, memory structures, a
 
 ## AOT, the interpreter, and cartridge code
 
-The runtime is a hybrid, and this is the fact that decides what a cartridge
-patch can and cannot reach. Boot (`$80:8000`), NMI (`$80:80E0`) and the PCs
-listed in `recomp/aot_boot_deny.txt` run **interpreted**, with the cartridge
-bytes authoritative. Everything else runs the recompiled C: its code, its
-immediates and the addresses it reads were generated from the retail image and
-are now part of the binary.
+On the retail cartridge the runtime is a hybrid: boot (`$80:8000`), NMI
+(`$80:80E0`) and the PCs listed in `recomp/aot_boot_deny.txt` run
+**interpreted**, with the cartridge bytes authoritative, while everything else
+runs the recompiled C generated from the retail image. A changed byte in a
+compiled routine is therefore read by nobody, and relocated data is still read
+from its original addresses - the boundary that regular JSON packs and the
+retail fast path are built around.
 
-So a changed byte in a compiled routine is read by nobody. That is the lesson
-recorded in `issd_mod_rom.c:52-55`: the seventh-group compare is "an immediate,
-so in the generated C it is a baked-in constant that no cartridge patch can
-reach" until the routine is listed in the deny file and tiered down to the
-interpreter. It also means relocated data is still read from its original
-addresses - moving a table and retargeting a pointer does not move what the
-generated C indexes. Cartridge packs (`docs/MODDING.md`) inherit exactly this
-boundary: data-preserving hacks are honored, engine rewrites are not, and the
-converter's compatibility report names the difference per changed region.
+Cartridge packs (`docs/MODDING.md`) and any non-retail ROM instead run in
+**interpreter-everywhere mode**: the runtime disables precompiled AOT bounces
+and retail-PC hooks and executes every guest instruction from the substituted
+cartridge bytes. Reset, NMI and IRQ vectors, modified routines, relocated
+tables, LoROM/HiROM/ExHiROM layouts, battery SRAM and expanded images up to
+8 MB all take effect through the 65816 interpreter and the SNES memory model.
+The physical host frame loop still supplies vblank timing in 357,368
+master-cycle slices per frame. Switching back to the retail cartridge rebuilds
+the runner's cartridge state and restores the normal AOT path on SAVE &
+RESTART. This is why the converter's compatibility report can now describe
+code and expanded regions as live instead of "not guaranteed".
 
 ## Symbol Classification System
 Symbols in ROUTINE_MAP.md and RAM_MAP.md are tagged with confidence levels:

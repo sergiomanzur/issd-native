@@ -99,6 +99,13 @@ int interp_bridge_lle_took_quiescent(void);
  * bridge yields at the first architectural instruction boundary whose master
  * clock reaches this value.  Event-driven game schedulers use this to prevent
  * a productive CPU/MMIO loop from running across multiple vblanks atomically. */
+/* Runtime toggle for interpreter-everywhere execution (e.g. modified cartridge
+ * packs / ROM hacks whose code does not match the statically recompiled retail
+ * binary). Passing false disables all AOT bounces and tier-2 coverage writes;
+ * passing true restores the default/env-controlled bounce policy. */
+void interp_bridge_set_bounce_enabled(bool enabled);
+bool interp_bridge_get_bounce_enabled(void);
+
 void interp_bridge_set_master_deadline(uint64_t master_clock);
 void interp_bridge_reset_dynamic_cache(void);
 

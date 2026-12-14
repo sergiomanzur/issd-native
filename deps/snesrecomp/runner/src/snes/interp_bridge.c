@@ -69,41 +69,42 @@ double apu_prof_ms = 0.0;
 uint64_t bridgeq_prof_calls = 0;
 double bridgeq_prof_ms = 0.0;
 #endif
-static void bridge_apu_flush(CpuState *cpu) {
-    if (!s_apu_pending_master) return;
+static int s_lle_force_interpret = 0;
+
+static void bridge_apu_flush_ex(CpuState *cpu, bool for_apu_port) {
+    if (!s_apu_pending_master && !for_apu_port) return;
 #ifdef SNESRECOMP_INTERP_PROFILE
     { extern uint64_t apu_prof_calls; extern double apu_prof_ms;
       apu_prof_calls++; }
     clock_t _t0 = clock();
 #endif
-    if (interp_bridge_use_absolute_apu_timeline(
-            rtl_apu_frame_timeline_active(),
-            g_snes && cart_has_sa1(g_snes->cart))) {
-        /* Skip snes_catchupApu (legacy relative catch-up) to avoid
-         * double-counting with the absolute guest-clock sync below.
-         * But we MUST still call rtl_sync_apu_to_cpu_locked() to advance
-         * the SPC to the current guest time — otherwise port writes queued
-         * by RtlApuWrite are never drained and the SPC never processes them.
-         * Star Ocean's name-entry music transfer writes data to $2140-$2143
-         * and polls for a response; without this sync the SPC is frozen. */
+    const bool timeline = rtl_apu_frame_timeline_active();
+    const bool is_sa1 = g_snes && cart_has_sa1(g_snes->cart);
+    /* Once the frame timeline is active, keep the SPC locked to absolute guest
+     * time (17,088 SPC cycles / 60 Hz frame) so heavy interpreter frames cannot
+     * overshoot and overflow the DSP ring. Only fall back to relative catch-up
+     * on an active $2140-$217F port poll once the frame's master-cycle budget
+     * is saturated (blocking multi-frame SPC700 music/sample uploads). */
+    const bool use_absolute =
+        interp_bridge_use_absolute_apu_timeline(timeline, is_sa1) ||
+        (timeline && (!for_apu_port || !rtl_apu_frame_budget_reached()));
+    if (use_absolute) {
         RtlApuLock();
         g_apu_last_sync_master = cpu->master_cycles;
         rtl_sync_apu_to_cpu_locked();
         RtlApuUnlock();
         s_apu_pending_master = 0;
+#ifdef SNESRECOMP_INTERP_PROFILE
+        { extern double apu_prof_ms;
+          apu_prof_ms += 1000.0 * ((double)(clock() - _t0)) / CLOCKS_PER_SEC; }
+#endif
         return;
     }
+    if (!s_apu_pending_master) return;
     RtlApuLock();
     g_snes->apuCatchupCycles += (double)s_apu_pending_master * kInterpApuPerMaster;
     g_apu_last_sync_master = cpu->master_cycles;
     snes_catchupApu(g_snes);
-    /* After the relative catch-up, resync the SPC to the absolute guest clock.
-     * snes_catchupApu advances portClock proportionally to master cycles, but
-     * when the bridge runs the CPU faster than real-time (interpreted mode),
-     * portClock can overshoot the guest-time target computed by
-     * apu_runToGuestCycle.  Calling rtl_sync_apu_to_cpu_locked re-anchors the
-     * SPC to the correct absolute position so port writes scheduled by the
-     * CPU are visible when the CPU reads them back. */
     rtl_sync_apu_to_cpu_locked();
     RtlApuUnlock();
     s_apu_pending_master = 0;
@@ -111,6 +112,9 @@ static void bridge_apu_flush(CpuState *cpu) {
     { extern uint64_t apu_prof_calls; extern double apu_prof_ms;
       apu_prof_ms += 1000.0 * ((double)(clock() - _t0)) / CLOCKS_PER_SEC; }
 #endif
+}
+static void bridge_apu_flush(CpuState *cpu) {
+    bridge_apu_flush_ex(cpu, false);
 }
 static int bridge_is_apu_port(uint32_t adr) {
     uint16_t a = (uint16_t)(adr & 0xFFFF);
@@ -186,7 +190,7 @@ static uint8_t bridge_bus_read(void *mem, uint32_t adr) {
     bridge_timing_bus(adr);
     int continuous=bridge_continuous_read(adr);
     if (continuous) s_interp_continuous_read_epoch++;
-    if (bridge_is_apu_port(adr)) bridge_apu_flush(cpu);
+    if (bridge_is_apu_port(adr)) bridge_apu_flush_ex(cpu, true);
     uint8_t value=cpu_read8(cpu,(uint8)((adr>>16)&0xff),(uint16)adr);
     if (continuous) {
         BridgeDynamicValue *d=&s_bridge_dynamic_values[(adr^(adr>>8)^(adr>>16))&63];
@@ -212,7 +216,7 @@ static void bridge_bus_write(void *mem, uint32_t adr, uint8_t val) {
               (unsigned)(uint16_t)adr,val,(unsigned long long)cpu->master_cycles);
         }
     }
-    if (bridge_is_apu_port(adr)) bridge_apu_flush(cpu);
+    if (bridge_is_apu_port(adr)) bridge_apu_flush_ex(cpu, true);
     cpu_write8(cpu, (uint8)((adr >> 16) & 0xFF), (uint16)(adr & 0xFFFF), val);
     /* Re-sync the SPC after the port write so it can see the new data.
      * bridge_apu_flush above consumed s_apu_pending_master, so calling it
@@ -254,7 +258,7 @@ static bool bridge_bus_read_word(void *mem, uint32_t adrl, uint32_t adrh,
     if (bridge_continuous_read(adrl) || bridge_continuous_read(adrh))
         s_interp_continuous_read_epoch++;
     CpuState *cpu = (CpuState *)mem;
-    if (bridge_is_apu_port(adrl)) bridge_apu_flush(cpu);
+    if (bridge_is_apu_port(adrl)) bridge_apu_flush_ex(cpu, true);
     *out = cpu_read16(cpu, (uint8)((adrl >> 16) & 0xFF), (uint16)(adrl & 0xFFFF));
     if (getenv("SNESRECOMP_APU_PORT_DIAG") && (uint16_t)adrl == 0x2140) {
         static uint16_t last=0xffff; static unsigned reports;
@@ -290,7 +294,7 @@ static bool bridge_bus_write_word(void *mem, uint32_t adrl, uint32_t adrh,
         if(reports++<131072) fprintf(stderr,"[apu_port] writew $%04X=%04X master=%llu\n",
           (unsigned)(uint16_t)adrl,val,(unsigned long long)cpu->master_cycles);
     }
-    if (bridge_is_apu_port(adrl)) bridge_apu_flush(cpu);
+    if (bridge_is_apu_port(adrl)) bridge_apu_flush_ex(cpu, true);
     cpu_write16(cpu, (uint8)((adrl >> 16) & 0xFF), (uint16)(adrl & 0xFFFF), val);
     /* Re-sync SPC after port write so it can see the new data (same as
      * bridge_bus_write byte path). */
@@ -608,12 +612,21 @@ void interp_bridge_set_lle_bounce_exclusions(const uint32 *targets,
 #define SNESRECOMP_LLE_BOUNCE_DEFAULT 1
 #endif
 static int lle_yield_bounce_enabled(void) {
+    if (s_lle_force_interpret) return 0;
     static int v = -1;
     if (v < 0) {
         const char *e = getenv("SNESRECOMP_LLE_BOUNCE");
         v = (e && e[0]) ? (e[0] != '0') : SNESRECOMP_LLE_BOUNCE_DEFAULT;
     }
     return v;
+}
+
+void interp_bridge_set_bounce_enabled(bool enabled) {
+    s_lle_force_interpret = enabled ? 0 : 1;
+}
+
+bool interp_bridge_get_bounce_enabled(void) {
+    return lle_yield_bounce_enabled() != 0;
 }
 
 /* Target-scoped LLE differential: keep the rich scheduler/AOT bounce enabled
@@ -1527,7 +1540,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                 if ((stop_pcs[si] & 0x7FFFFF) == pc_norm) {
                     sync_interp_to_cpu(&in, cpu);
                     bridge_apu_flush(cpu);
-                    if (cpu_dispatch_has_entry(cpu, pc_before))
+                    if (lle_yield_bounce_enabled() &&
+                        cpu_dispatch_has_entry(cpu, pc_before))
                         cpu_dispatch_pc_paired(cpu, pc_before, 0);
                     return 1;
                 }
@@ -1702,7 +1716,12 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
                         rtl_apu_frame_timeline_active(),
                         g_snes && cart_has_sa1(g_snes->cart))) {
                     s_apu_pending_master += _master;
-                    if (s_apu_pending_master >= bridge_bounce_flush_thresh()) bridge_apu_flush(cpu);
+                    const uint64_t flush_thresh =
+                        (s_lle_force_interpret && rtl_apu_frame_timeline_active())
+                            ? 8192ull
+                            : bridge_bounce_flush_thresh();
+                    if (s_apu_pending_master >= flush_thresh)
+                        bridge_apu_flush(cpu);
                 }
             }
         }
@@ -1796,7 +1815,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
          * never bounced (no return-frame contract), so without this record
          * they leave no trail at all. JMP (abs)=$6C, JMP (abs,X)=$7C,
          * JML [abs]=$DC. */
-        if (op == 0x6C || op == 0x7C || op == 0xDC) {
+        if (!s_lle_force_interpret &&
+            (op == 0x6C || op == 0x7C || op == 0xDC)) {
             const uint32_t landing = ((uint32_t)in.k << 16) | in.pc;
             if (_ibrw)
                 fprintf(stderr,
@@ -1811,6 +1831,8 @@ static int _interp_run_core(CpuState *cpu, uint32_t entry_pc24,
         }
 
         if (is_call) {
+            if (s_lle_force_interpret)
+                continue;
             /* The interp just pushed the real hardware return frame (return-1)
              * and set pc to the target. If the target has a compiled body for
              * the current (m,x), run it compiled. */
@@ -2547,13 +2569,15 @@ RecompReturn interp_tier_dispatch_interrupt(CpuState *cpu,
     cpu_interrupt_context_enter();
     interp_tier_note(target_pc24);
     const uint8_t mx = tier2_entry_mx(cpu);
-    tier2_discover(target_pc24 & 0xFFFFFF, target_pc24 & 0xFFFFFF, mx,
-                   TIER2_KIND_DISPATCH, -1);
+    if (!s_lle_force_interpret)
+        tier2_discover(target_pc24 & 0xFFFFFF, target_pc24 & 0xFFFFFF, mx,
+                       TIER2_KIND_DISPATCH, -1);
     int ok = interp_bridge_run_ex2(
         cpu, target_pc24 & 0xFFFFFF, cpu->S, NULL, NULL,
         0, 0, 0, 0, NULL, 0, 1);
-    tier2_record(target_pc24 & 0xFFFFFF, target_pc24 & 0xFFFFFF, mx,
-                 TIER2_KIND_DISPATCH, ok);
+    if (!s_lle_force_interpret)
+        tier2_record(target_pc24 & 0xFFFFFF, target_pc24 & 0xFFFFFF, mx,
+                     TIER2_KIND_DISPATCH, ok);
     RecompReturn result = s_lle_unwind_active
         ? (RecompReturn)RECOMP_RETURN_LLE_UNWIND_BASE
         : RECOMP_RETURN_NORMAL;

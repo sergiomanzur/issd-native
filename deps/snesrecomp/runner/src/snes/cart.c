@@ -186,6 +186,13 @@ uint8_t *cart_getRomPtr(Cart *cart, uint8_t bank, uint16_t adr) {
       off = ((uint32_t)(canonical & 0x3f) << 16) | adr;
       break;
     }
+    case CART_EXHIROM: {
+      uint8_t canonical = bank & 0x7f;
+      if (adr < 0x8000 && canonical < 0x40) return NULL;
+      off = ((bank < 0x80) ? 0x400000u : 0u) |
+            ((uint32_t)(canonical & 0x3f) << 16) | adr;
+      break;
+    }
 case CART_CX4: {
       /* Cx4 carts are LoROM. The $6000-$7FFF window in banks $00-$3F/$80-$BF
        * belongs to the coprocessor, not the ROM — return NULL so callers route
@@ -252,7 +259,8 @@ uint8_t cart_read(Cart* cart, uint8_t bank, uint16_t adr) {
       assert(0);
       return 0;
     case CART_LOROM: return cart_readLorom(cart, bank, adr);
-    case CART_HIROM: return cart_readHirom(cart, bank, adr);
+    case CART_HIROM:
+    case CART_EXHIROM: return cart_readHirom(cart, bank, adr);
     case CART_DSP1:
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
@@ -325,7 +333,8 @@ void cart_write(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
   switch(cart->type) {
     case 0: break;
     case CART_LOROM: cart_writeLorom(cart, bank, adr, val); break;
-    case CART_HIROM: cart_writeHirom(cart, bank, adr, val); break;
+    case CART_HIROM:
+    case CART_EXHIROM: cart_writeHirom(cart, bank, adr, val); break;
     case CART_DSP1:
     case CART_DSP1_HIROM:
       cart_sync_coprocessors(cart, cart_master_clock(cart));
@@ -386,7 +395,7 @@ static uint8_t cart_readLorom(Cart* cart, uint8_t bank, uint16_t adr) {
 }
 
 static void cart_writeLorom(Cart* cart, uint8_t bank, uint16_t adr, uint8_t val) {
-  if(((bank >= 0x70 && bank < 0x7e) || bank > 0xf0) && adr < 0x8000 && cart->ramSize > 0) {
+  if(((bank >= 0x70 && bank < 0x7e) || bank >= 0xf0) && adr < 0x8000 && cart->ramSize > 0) {
     // banks 70-7e and f0-ff, adr 0000-7fff
     cart->ram[(((bank & 0xf) << 15) | adr) & (cart->ramSize - 1)] = val;
   }
@@ -400,7 +409,7 @@ static uint8_t cart_readHirom(Cart* cart, uint8_t bank, uint16_t adr) {
   }
   uint8_t *rom = cart_getRomPtr(cart, bank, adr);
   if (rom) return *rom;
-  assert(0);
+  cpu_trace_offrails("cart_readHirom", (uint32_t)bank << 16 | adr);
   return 0;
 }
 

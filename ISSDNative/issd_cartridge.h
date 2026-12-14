@@ -1,13 +1,12 @@
 /* Cartridge packs: a mod supplies either a complete replacement cartridge
- * image or an IPS patch applied to the user's own verified retail ROM. This
- * header carries the retail identity (one source of truth, also consumed by
- * the launcher) and the pure-C operations main.c needs at boot.
+ * image (.sfc/.smc, headerless or 512-byte copier-headered) or a patch (.ips
+ * or .bps) applied to the user's own verified retail ROM. This header carries
+ * the retail identity (one source of truth, also consumed by the launcher) and
+ * the pure-C operations main.c needs at boot and in-process restart.
  *
- * The rulings are in docs/superpowers/specs/2026-11-19-rom-hack-packs-design.md:
- * copier headers are normalized here (2,097,664 bytes means a 512-byte header
- * on top of 2 MB), an IPS base must hash to the retail SHA-256 on every path,
- * and an image that is not exactly 2 MB, not LoROM or not ROM-only is refused
- * rather than guessed at. */
+ * Cartridge packs execute in interpreter-everywhere mode so modified code,
+ * relocated tables, expanded ROMs (up to 8 MB), LoROM/HiROM/ExHiROM layouts,
+ * and battery SRAM all run directly from the substituted cartridge bytes. */
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
@@ -25,6 +24,10 @@ extern "C" {
  * accepted 2,097,664 bytes as 2 MB plus this prefix; main strips the same
  * prefix when it hands a loader buffer to the runner. */
 #define ISSD_COPIER_HEADER_SIZE 512u
+/* Bounds for substituted SNES cartridge images (32 KB LoROM bank up to 8 MB
+ * ExHiROM / expanded LoROM hacks). */
+#define ISSD_CARTRIDGE_MIN_SIZE 32768u
+#define ISSD_CARTRIDGE_MAX_SIZE (8u * 1024u * 1024u)
 #define ISSD_RETAIL_SHA256 \
     "d2fe66c1ce66c65ce14e478c94be2e616f9e2cad374b5783a6a64d3c1a99cfa9"
 
@@ -44,9 +47,12 @@ bool issd_cartridge_stash_retail(const uint8_t *rom, size_t size,
                                  char *why, size_t why_cap);
 
 /* The retained retail image and its size, or NULL/0 when nothing is stashed.
- * `size` may be NULL. This is the immutable stash: it is the IPS base and the
- * source of the work copy, never the image the engine writes into. */
+ * `size` may be NULL. This is the immutable stash: it is the patch base and
+ * the source of the work copy, never the image the engine writes into. */
 const uint8_t *issd_cartridge_retail(size_t *size);
+
+/* True when a cartridge mod pack is currently supplying the active image. */
+bool issd_cartridge_is_active(void);
 
 /* Frees every image the module owns: the retained retail copy and the pack
  * image currently in play. Called once by the process exit path; safe to call
@@ -63,18 +69,17 @@ void issd_cartridge_release(void);
  * retail stash. The stash itself is never returned, because the mod engine
  * writes packs into whatever this hands it. Every call that selects retail
  * refreshes the work copy to pristine bytes first, so a restart after a session
- * of pack writes starts clean and an IPS base stays verified.
+ * of pack writes starts clean and a patch base stays verified.
  *
  * Because that refresh discards pack writes that may already be in play,
  * `changed_out` reports true both when the base moved and when a refreshed
  * work copy is the base already playing; the caller must then rebase its live
- * image and re-apply the packs. An image that cannot be opened, is not exactly
- * 2 MB and LoROM/ROM-only, or does not match the pack's hash is refused with
+ * image and re-apply the packs. An image that cannot be opened, fails
+ * structural validation, or does not match the pack's hash is refused with
  * prose in `why`; the refreshed retail work copy is returned instead so a
  * broken pack never leaves a half-built image in play. Asking for the same
  * file, mode and hash as the current pack returns that same buffer and reports
- * no change, so a restart that toggled another pack does not re-read two
- * megabytes. */
+ * no change. */
 const uint8_t *issd_cartridge_select_base(const char *file, bool is_patch,
                                           const char *sha256, size_t *size_out,
                                           bool *changed_out,
@@ -87,22 +92,32 @@ const uint8_t *issd_cartridge_select_base(const char *file, bool is_patch,
  * return it unchanged while the engine plays something else. */
 void issd_cartridge_clear_active(void);
 
-/* Applies an IPS patch to the stashed retail image and writes the result to
- * `rom_out`. The whole patch is validated before a single byte is written, so
- * on refusal `rom_out` is untouched and the caller keeps playing the retail
- * cartridge. The base must hash to ISSD_RETAIL_SHA256 (design ruling 3), the
- * output must be at least ISSD_RETAIL_SIZE bytes, and the patch may not write
- * at or past the end of the image. Expansion, truncation and malformed
- * records are refused with a reason. `rom_out` must not overlap the retained
- * retail image: an in-place apply is refused because a failed patch would
- * otherwise corrupt the base. */
+/* Applies an IPS or BPS patch to the stashed retail image and writes the
+ * result into the caller's fixed buffer `rom_out[rom_cap]`. The whole patch is
+ * validated before a single byte is written, so on refusal `rom_out` is
+ * untouched and the caller keeps playing the retail cartridge. The base must
+ * hash to ISSD_RETAIL_SHA256, `rom_out` must not overlap the retained retail
+ * image, and the patched output must fit within `rom_cap` (pass a larger
+ * buffer or use `issd_cartridge_apply_patch_alloc` for expanded ROM hacks up
+ * to ISSD_CARTRIDGE_MAX_SIZE). */
 bool issd_cartridge_apply_patch(const uint8_t *patch_data, size_t patch_size,
                                 uint8_t *rom_out, size_t rom_cap,
                                 char *why, size_t why_cap);
 
-/* Structural checks for a full-image pack: exactly 2,097,152 bytes, LoROM
- * (bit 0 of file 0x7FD5 clear) and cart type 0x00 (ROM-only, no coprocessor).
- * The optional pack `sha256` check is the caller's, on top of this. */
+/* Applies an IPS (with optional expansion up to 8 MB or valid truncation) or
+ * BPS v1 patch to the stashed retail image, allocating the exact output buffer
+ * with malloc(). On success `*rom_out` and `*size_out` are populated and the
+ * caller owns `*rom_out`; on refusal neither is allocated and `why` explains. */
+bool issd_cartridge_apply_patch_alloc(const uint8_t *patch_data,
+                                      size_t patch_size,
+                                      uint8_t **rom_out, size_t *size_out,
+                                      char *why, size_t why_cap);
+
+/* Structural checks for a headerless SNES cartridge image: size between
+ * ISSD_CARTRIDGE_MIN_SIZE (32 KB) and ISSD_CARTRIDGE_MAX_SIZE (8 MB), a valid
+ * LoROM, HiROM or ExHiROM internal header, and a cartridge hardware type the
+ * runtime supports (ROM-only, SRAM, SuperFX, SA-1, S-DD1, or Cx4). The
+ * optional pack `sha256` check is the caller's, on top of this. */
 bool issd_cartridge_validate_image(const uint8_t *rom, size_t size,
                                    char *why, size_t why_cap);
 

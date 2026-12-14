@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+- Cartridge packs now run in interpreter-everywhere mode: whenever a
+  cartridge pack or non-retail ROM is active, every guest instruction runs
+  from the substituted cartridge bytes with precompiled retail AOT bounces and
+  retail-PC hooks disabled. Modified code, relocated tables, custom
+  RESET/NMI/IRQ handlers, expanded ROMs up to 8 MB, LoROM/HiROM/ExHiROM
+  mappings and battery SRAM are executed, and switching back to the retail
+  cartridge restores the native AOT path on SAVE & RESTART.
+- Add BPS v1 cartridge patches with source, target and patch CRC-32 checks,
+  IPS expansion/truncation and `.smc` copier-header normalization to the
+  loader and `tools/convert_rom_hack.py` (`--bps`, `--patch`). The converter
+  and report now describe the active execution mode and layout; the validator
+  accepts `.sfc`/`.smc` images and `.ips`/`.bps` patches.
+- Fix widescreen tactical camera HDMA effects: per-scanline window, colour
+  math, fixed-colour and brightness state is captured so pause boxes, banners
+  and radar/name overlays keep their native bounds instead of stretching into
+  the right margin.
+- Improve interpreter audio pacing: heavy frames keep the absolute APU
+  timeline instead of overshooting, APU port polls fall back to catch-up only
+  after the frame budget is reached, and interpreter-everywhere uses a smaller
+  flush threshold.
+- Add two-keyboard-player support: keyboard player count and P1/P2 key
+  bindings in the Controls menu, separate P2 defaults, alias handling and
+  conflict checks that persist in configuration.
+- Add the experimental native PS5 port (`ps5/`, title `PPSA19820`), with
+  ShadowMountPlus folder/ZIP and fPKG packaging; built and statically
+  validated, physical-console testing pending.
+
 - Add the `European Clubs 2026/27` example pack and
   `tools/build_european_clubs_mod.py`, built from the issue #7 26/27 player
   dataset: 42 clubs (36 replacements plus 6 added) with 20-player squads,

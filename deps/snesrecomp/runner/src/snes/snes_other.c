@@ -41,7 +41,7 @@ typedef struct CartHeader {
   uint8_t cartType; // calculated type
 } CartHeader;
 
-static void readHeader(const uint8_t* data, int length, int location, CartHeader* header);
+static void readHeader(const uint8_t* data, int length, int location, uint8_t candidateType, bool isHeadered, CartHeader* header);
 
 bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
   // if smaller than smallest possible, don't load
@@ -49,20 +49,22 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
     printf("Failed to load rom: rom to small (%d bytes)\n", length);
     return false;
   }
-  // check headers
-  CartHeader headers[4];
+  // check headers (LoROM, HiROM, ExHiROM; even=headerless, odd=+512 copier)
+  CartHeader headers[6];
   memset(headers, 0, sizeof(headers));
-  for(int i = 0; i < 4; i++) {
+  for(int i = 0; i < 6; i++) {
     headers[i].score = -50;
   }
-  if(length >= 0x8000) readHeader(data, length, 0x7fc0, &headers[0]);
-  if(length >= 0x8200) readHeader(data, length, 0x81c0, &headers[1]);
-  if(length >= 0x10000) readHeader(data, length, 0xffc0, &headers[2]);
-  if(length >= 0x10200) readHeader(data, length, 0x101c0, &headers[3]);
+  if(length >= 0x8000) readHeader(data, length, 0x7fc0, CART_LOROM, false, &headers[0]);
+  if(length >= 0x8200) readHeader(data, length, 0x81c0, CART_LOROM, true, &headers[1]);
+  if(length >= 0x10000) readHeader(data, length, 0xffc0, CART_HIROM, false, &headers[2]);
+  if(length >= 0x10200) readHeader(data, length, 0x101c0, CART_HIROM, true, &headers[3]);
+  if(length >= 0x410000) readHeader(data, length, 0x40ffc0, CART_EXHIROM, false, &headers[4]);
+  if(length >= 0x410200) readHeader(data, length, 0x4101c0, CART_EXHIROM, true, &headers[5]);
   // see which it is
-  int max = 0;
+  int max = -1000;
   int used = 0;
-  for(int i = 0; i < 4; i++) {
+  for(int i = 0; i < 6; i++) {
     if(headers[i].score > max) {
       max = headers[i].score;
       used = i;
@@ -111,7 +113,7 @@ bool snes_loadRom(Snes* snes, const uint8_t* data, int length) {
            (headers[used].coprocessor << 4) | headers[used].chips);
     return false;
   }
-  if(headers[used].cartType > CART_SA1) {
+  if(headers[used].cartType > CART_SA1 && headers[used].cartType != CART_EXHIROM) {
     printf("Failed to load rom: unsupported type (%d)\n", headers[used].cartType);
     return false;
   }
@@ -203,7 +205,7 @@ else if (headers[used].cartType == CART_SA1)
 }
 
 
-static void readHeader(const uint8_t* data, int length, int location, CartHeader* header) {
+static void readHeader(const uint8_t* data, int length, int location, uint8_t candidateType, bool isHeadered, CartHeader* header) {
   // read name, TODO: non-ASCII names?
   for(int i = 0; i < 21; i++) {
     uint8_t ch = data[location + i];
@@ -219,8 +221,10 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
   header->type = data[location + 0x15] & 0xf;
   header->coprocessor = data[location + 0x16] >> 4;
   header->chips = data[location + 0x16] & 0xf;
-  header->romSize = 0x400 << data[location + 0x17];
-  header->ramSize = 0x400 << data[location + 0x18];
+  uint8_t romSizeShift = data[location + 0x17];
+  uint8_t ramSizeShift = data[location + 0x18];
+  header->romSize = romSizeShift < 20 ? (0x400u << romSizeShift) : 0u;
+  header->ramSize = ramSizeShift < 20 ? (0x400u << ramSizeShift) : 0u;
   header->region = data[location + 0x19];
   header->maker = data[location + 0x1a];
   header->version = data[location + 0x1b];
@@ -250,8 +254,8 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
       }
     }
     header->gameCode[4] = 0;
-    header->flashSize = 0x400 << data[location - 4];
-    header->exRamSize = 0x400 << data[location - 3];
+    header->flashSize = data[location - 4] < 20 ? (0x400u << data[location - 4]) : 0u;
+    header->exRamSize = data[location - 3] < 20 ? (0x400u << data[location - 3]) : 0u;
     header->specialVersion = data[location - 2];
     header->exCoprocessor = data[location - 1];
   } else if(data[location + 0x14] == 0) {
@@ -260,13 +264,23 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
   }
   // get region
   header->pal = (header->region >= 0x2 && header->region <= 0xc) || header->region == 0x11;
-  header->cartType = location < 0x9000 ? 1 : 2;
+  header->cartType = candidateType;
   // get score
   // TODO: check name, maker/game-codes (if V3) for ASCII, more vectors,
   //   more first opcode, rom-sizes (matches?), type (matches header location?)
   int score = 0;
   score += (header->speed == 2 || header->speed == 3) ? 5 : -4;
   score += (header->type <= 3 || header->type == 5) ? 5 : -2;
+  /* Reward map-mode bytes that agree with the candidate header offset so ROM
+   * hacks with unfixed checksums do not misdetect LoROM as HiROM or ExHiROM. */
+  if (header->cartType == CART_LOROM) {
+    score += ((header->type & 1) == 0 && header->type != 5) ? 6 : -6;
+  } else if (header->cartType == CART_EXHIROM) {
+    score += (header->type == 5) ? 8 : -8;
+  } else {
+    score += (header->type == 1) ? 6 : -6;
+  }
+  if (((length & 0x3ff) == 0x200) == isHeadered) score += 2;
   score += (header->coprocessor <= 5 || header->coprocessor >= 0xe) ? 5 : -2;
   score += (header->chips <= 6 || header->chips == 9 || header->chips == 0xa) ? 5 : -2;
   score += (header->region <= 0x14) ? 5 : -2;
@@ -276,7 +290,7 @@ static void readHeader(const uint8_t* data, int length, int location, CartHeader
   // check first opcode after reset
   int opcodeLoc = location + 0x40 - 0x8000 + (resetVector & 0x7fff);
   uint8_t opcode = 0xff;
-  if(opcodeLoc < length) {
+  if(opcodeLoc >= 0 && opcodeLoc < length) {
     opcode = data[opcodeLoc];
   } else {
     score -= 14;
