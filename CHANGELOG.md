@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Fix severe performance regression on Windows, SteamOS and Android: the
+  retail/hack execution-mode check re-hashed the entire 2 MB cartridge on
+  every frame and every SDL event. The base cartridge identity is now cached
+  and invalidated only when the cartridge base changes.
+
 ## 0.8.0-beta.1 - 2026-12-14
 
 - Cartridge packs now run in interpreter-everywhere mode: whenever a

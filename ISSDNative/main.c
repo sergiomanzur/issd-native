@@ -303,6 +303,9 @@ static char g_cartridge_refusal[192];
  * code, relocated tables, expanded ROMs, HiROM/ExHiROM and SRAM hacks all run
  * directly from cartridge bytes via the 65816 interpreter. */
 static bool g_cartridge_hack_mode = false;
+static bool g_base_rom_identity_valid = false;
+static bool g_base_rom_is_retail = false;
+static int g_cartridge_bounce_mode = -1;
 static uint32_t g_hack_resume_pc = 0x8080D4u;
 
 static bool IssdIsRetailCartridge(const uint8_t *data, size_t size) {
@@ -315,10 +318,20 @@ static bool IssdIsRetailCartridge(const uint8_t *data, size_t size) {
     return issd_cartridge_sha256_matches(data, size, ISSD_RETAIL_SHA256);
 }
 
+/* Called every frame and for every SDL event through IssdRefreshSaveContext,
+ * so the 2 MB base cartridge is hashed only when that base changes. */
 static void IssdUpdateCartridgeExecutionMode(void) {
-    g_cartridge_hack_mode = issd_cartridge_is_active() ||
-                            !IssdIsRetailCartridge(g_base_rom_data, g_rom_size);
-    interp_bridge_set_bounce_enabled(!g_cartridge_hack_mode);
+    if (!g_base_rom_identity_valid) {
+        g_base_rom_is_retail = IssdIsRetailCartridge(g_base_rom_data, g_rom_size);
+        g_base_rom_identity_valid = true;
+    }
+    const bool hack_mode = issd_cartridge_is_active() || !g_base_rom_is_retail;
+    if (hack_mode != g_cartridge_hack_mode ||
+        g_cartridge_bounce_mode != (int)hack_mode) {
+        g_cartridge_hack_mode = hack_mode;
+        g_cartridge_bounce_mode = hack_mode ? 1 : 0;
+        interp_bridge_set_bounce_enabled(!hack_mode);
+    }
 }
 
 static void IssdCaptureAppliedTeamNames(void) {
@@ -477,6 +490,8 @@ static bool IssdRebaseCartridge(void) {
     memcpy(saved, saved_source, saved_size);
     free(g_base_rom_data);
     g_base_rom_data = saved;
+    g_base_rom_identity_valid = false;
+    g_base_rom_is_retail = false;
     g_rom_data = base;
     g_rom_size = cart_size;
 
@@ -2749,6 +2764,8 @@ int main(int argc, char **argv) {
     g_base_rom_data = malloc(rom_size);
     if (!g_base_rom_data) Die("Unable to preserve base ROM for save compatibility");
     memcpy(g_base_rom_data, rom_data, rom_size);
+    g_base_rom_identity_valid = false;
+    g_base_rom_is_retail = false;
 
     /* Rosters are read from the cartridge image at runtime, so mods are
      * applied to it here: after the ROM is in memory, before the engine
@@ -2824,6 +2841,8 @@ int main(int argc, char **argv) {
         issd_cartridge_release();
         free(g_base_rom_data);
         g_base_rom_data = NULL;
+        g_base_rom_identity_valid = false;
+        g_base_rom_is_retail = false;
         return 1;
     }
     printf("[Init] SnesInit succeeded! Recompiled CPU and SNES hardware runtime online.\n");
@@ -3662,6 +3681,8 @@ int main(int argc, char **argv) {
     issd_cartridge_release();
     free(g_base_rom_data);
     g_base_rom_data = NULL;
+    g_base_rom_identity_valid = false;
+    g_base_rom_is_retail = false;
     printf("[Shutdown] Clean exit complete.\n");
     return 0;
 }
