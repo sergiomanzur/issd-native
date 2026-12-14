@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Add the `European Clubs 2026/27` example pack and
+  `tools/build_european_clubs_mod.py`, built from the issue #7 26/27 player
+  dataset: 42 clubs (36 replacements plus 6 added) with 20-player squads,
+  fitted skin/hair palettes, home and away kits, and striped shirt patterns.
+
 - Add `tools/preview_kit.py`: draws a pack's home and away kits, and says which
   `pattern_colour_*` keys the chosen pattern uses.
 - Add `pattern_colour_12`, `pattern_colour_13`, `pattern_colour_14` and

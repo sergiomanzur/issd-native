@@ -162,7 +162,7 @@ replaces its legacy aliases too:
 
 ## Mods and Mod Studio
 
-The `mods/` directory includes Liga MX/Expansión, World Cup 2026-themed, Chivas, legends, and formation example packs. These are editable replacement packs within the original game's data constraints.
+The `mods/` directory includes Liga MX/Expansión, World Cup 2026-themed, Chivas, European Clubs 2026/27, legends, and formation example packs. These are editable replacement packs within the original game's data constraints. European Clubs 2026/27 is generated from the issue #7 26/27 dataset by `tools/build_european_clubs_mod.py`.
 
 Open the overlay's **Mods** page to select packs. Roster packs patch an in-memory copy of the ROM; the original dump is unchanged. Enabled packs form an ordered stack, with later packs taking precedence and overlaps reported. Save and restart to apply roster changes; background tile packs can be toggled live.
 
