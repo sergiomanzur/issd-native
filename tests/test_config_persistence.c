@@ -171,6 +171,38 @@ int main(int argc, char **argv) {
     assert(loaded.output_resolution == 0 && loaded.overlay_scale == 0 && loaded.radar_scale == 1);
     assert(!loaded.ball_outline && !loaded.ball_shadow && !loaded.player_markers && !loaded.player_names);
     assert(!loaded.enhanced_running_animation);
+    /* An earlier config has no second keyboard player: one player, default keys. */
+    assert(loaded.keyboard_players == 1 && loaded.key_p2_up == 82 && loaded.key_p2_b == 55);
+    /* A second keyboard player survives a save and load. */
+    loaded.keyboard_players = 2;
+    loaded.key_p2_b = 99;
+    loaded.key_p2_select = 100;
+    assert(issd_config_save(&loaded, argv[1]));
+    IssdConfig two;
+    assert(issd_config_load(&two, argv[1]));
+    assert(two.keyboard_players == 2 && two.key_p2_b == 99 && two.key_p2_select == 100);
+    assert(two.key_p2_up == 82 && two.key_p1_a == 30);
+    /* The count is only ever 1 or 2, whatever the file says, and malformed text keeps defaults. */
+    f = fopen(argv[1], "w");
+    assert(f);
+    fputs("keyboard_players=9\n", f);
+    fclose(f);
+    assert(issd_config_load(&two, argv[1]) && two.keyboard_players == 2);
+    f = fopen(argv[1], "w");
+    assert(f);
+    fputs("keyboard_players=0\n", f);
+    fclose(f);
+    assert(issd_config_load(&two, argv[1]) && two.keyboard_players == 1);
+    f = fopen(argv[1], "w");
+    assert(f);
+    fputs("keyboard_players=oops\nkey_p2_b=oops\n", f);
+    fclose(f);
+    assert(issd_config_load(&two, argv[1]) && two.keyboard_players == 1 && two.key_p2_b == 55);
+    f = fopen(argv[1], "w");
+    assert(f);
+    fputs("master_volume=55\nkey_p1_a=30\nscaling_filter=2\ninteger_scaling=1\n", f);
+    fclose(f);
+    assert(issd_config_load(&loaded, argv[1]));
     /* Malformed new settings do not overwrite defaults; old filter values
      * remain stable across a fresh load and save. */
     f = fopen(argv[1], "w");

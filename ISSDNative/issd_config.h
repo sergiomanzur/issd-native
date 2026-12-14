@@ -147,6 +147,24 @@ typedef struct {
     int key_p1_r;      /* Strategy */
     int key_p1_start;  /* Pause */
     int key_p1_select; /* Select */
+
+    /* A second player on the same keyboard. keyboard_players is 1 (the
+     * default, and what every earlier config means) or 2. With 2, the keys
+     * below drive P2 and P1 drops its legacy aliases (arrows, Right Shift, J, U,
+     * K, I) so the two players never share a key. */
+    int keyboard_players;
+    int key_p2_up;
+    int key_p2_down;
+    int key_p2_left;
+    int key_p2_right;
+    int key_p2_a;      /* Shoot / Confirm */
+    int key_p2_b;      /* Pass / Cancel */
+    int key_p2_x;      /* Lob / Through */
+    int key_p2_y;      /* Dash / Long pass */
+    int key_p2_l;      /* Tactics */
+    int key_p2_r;      /* Strategy */
+    int key_p2_start;  /* Pause */
+    int key_p2_select; /* Select */
     IssdPlayerProfile player_profiles[ISSD_PROFILE_PLAYERS];
     int touch_x[ISSD_TOUCH_CONTROLS]; /* normalized center 0..1000; -1 = automatic */
     int touch_y[ISSD_TOUCH_CONTROLS];

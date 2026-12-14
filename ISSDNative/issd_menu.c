@@ -897,7 +897,7 @@ bool issd_menu_handle_click(int fb_x, int fb_y, int width, int height) {
         issd_match_menu_click(fb_x, fb_y, box_x, box_y); return true;
     }
     if (issd_controls_active()) {
-        int count = g_overlay_menu.page == ISSD_MENU_PAGE_CONTROLS ? 20 : g_overlay_menu.page == ISSD_MENU_PAGE_KEYBOARD ? 14 : 7;
+        int count = g_overlay_menu.page == ISSD_MENU_PAGE_CONTROLS ? 20 : g_overlay_menu.page == ISSD_MENU_PAGE_KEYBOARD ? 16 : 7;
         int row = g_overlay_menu.scroll + (fb_y - box_y - 22) / 12;
         if (fb_y >= box_y + 22 && fb_y < box_y + 178 && row < count) {
             g_overlay_menu.current_item = row;

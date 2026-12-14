@@ -66,7 +66,7 @@ Current Windows, Linux, and Android builds succeed; gameplay and controller regr
 - **Original game modes:** Open Game/exhibition, International Cup, World Series, scenarios, training, and penalty shootouts. Full end-to-end certification of every mode is still pending.
 - **Native runtime paths:** Konami five-mode LZSS/RLE decompression, VRAM/WRAM streaming, static indirect dispatch, and audio command fast paths. SPC700 execution and S-DSP sound generation remain in the runner.
 - **Local multiplayer:** Up to four independent SDL2 gamepads, SNES multitap support, stable player slots, connection notifications, and automatic pause when a gamepad disconnects during live play.
-- **Controls:** Saved P1–P4 Classic/FIFA/PES/custom gamepad profiles, in-game remapping and separate stick/trigger deadzones; remappable P1 keyboard inputs; individual Android touch positions and sizes. See [controls](docs/CONTROLS.md).
+- **Controls:** Saved P1–P4 Classic/FIFA/PES/custom gamepad profiles, in-game remapping and separate stick/trigger deadzones; remappable keyboard inputs, with a second player able to share the keyboard alongside up to four gamepads; individual Android touch positions and sizes. See [controls](docs/CONTROLS.md).
 - **Overlay menu:** Presentation, audio, controls, saves, and mod selection, accessible from keyboard, gamepad, and Android touch.
 - **Exhibition shortcuts:** Instant rematch, independent drill checkpoints, a persistent favorite setup, and Original/Classic/Casual/custom rules using existing cartridge options. See [match shortcuts](docs/MATCH_SHORTCUTS.md).
 - **Campaign saves:** Explicit Continue, safe campaign checkpoints, two backup generations, and compatibility checks against applied gameplay data. See [the campaign saves guide](docs/CAMPAIGN_SAVES.md).
@@ -130,7 +130,7 @@ Disconnecting a pad clears its input without moving the remaining players to oth
 Any assigned pad can open the overlay with **Guide/Home** or **Back+Start**, then navigate with the D-pad, A, and B. Held gamepad controls must be released before affecting gameplay after closing the overlay or regaining window focus. See [the multiplayer guide](docs/LOCAL_MULTIPLAYER.md) for protocol, script, and validation details.
 
 Open **Controls / Profiles** in the overlay to edit P1–P4 presets, bindings and
-deadzones, or select **P1 Keyboard** and **Touch Layout**. Changes persist and
+deadzones, or select **Keyboard** and **Touch Layout**. Changes persist and
 apply immediately. Overlay navigation stays fixed so gameplay remapping cannot
 remove access to settings. Profiles follow player slots, not controller identity.
 

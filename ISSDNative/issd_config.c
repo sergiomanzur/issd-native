@@ -172,6 +172,21 @@ void issd_config_init_defaults(IssdConfig *cfg) {
     cfg->key_p1_r = 8;
     cfg->key_p1_start = 40;
     cfg->key_p1_select = 44;
+    /* P2 on the right-hand side: arrows to move, then ,./ and M N H P for the
+     * buttons - none of them a key the host reserves (F1-F11, Tab, 1-8, Esc). */
+    cfg->keyboard_players = 1;
+    cfg->key_p2_up = 82;
+    cfg->key_p2_down = 81;
+    cfg->key_p2_left = 80;
+    cfg->key_p2_right = 79;
+    cfg->key_p2_a = 56;      /* / */
+    cfg->key_p2_b = 55;      /* . */
+    cfg->key_p2_x = 16;      /* M */
+    cfg->key_p2_y = 54;      /* , */
+    cfg->key_p2_l = 17;      /* N */
+    cfg->key_p2_r = 11;      /* H */
+    cfg->key_p2_start = 19;  /* P */
+    cfg->key_p2_select = 229; /* Right Shift */
     for (int i = 0; i < ISSD_PROFILE_PLAYERS; i++) {
         cfg->player_profiles[i].stick_deadzone = 12000;
         cfg->player_profiles[i].trigger_deadzone = 12000;
@@ -386,6 +401,19 @@ static void apply_config_value(IssdConfig *cfg, const char *key, const char *val
     else if (strcmp(key, "key_p1_r") == 0) cfg->key_p1_r = ival;
     else if (strcmp(key, "key_p1_start") == 0) cfg->key_p1_start = ival;
     else if (strcmp(key, "key_p1_select") == 0) cfg->key_p1_select = ival;
+    else if (strcmp(key, "keyboard_players") == 0) { if (valid_int) cfg->keyboard_players = ival >= 2 ? 2 : 1; }
+    else if (strcmp(key, "key_p2_up") == 0) { if (valid_int) cfg->key_p2_up = ival; }
+    else if (strcmp(key, "key_p2_down") == 0) { if (valid_int) cfg->key_p2_down = ival; }
+    else if (strcmp(key, "key_p2_left") == 0) { if (valid_int) cfg->key_p2_left = ival; }
+    else if (strcmp(key, "key_p2_right") == 0) { if (valid_int) cfg->key_p2_right = ival; }
+    else if (strcmp(key, "key_p2_a") == 0) { if (valid_int) cfg->key_p2_a = ival; }
+    else if (strcmp(key, "key_p2_b") == 0) { if (valid_int) cfg->key_p2_b = ival; }
+    else if (strcmp(key, "key_p2_x") == 0) { if (valid_int) cfg->key_p2_x = ival; }
+    else if (strcmp(key, "key_p2_y") == 0) { if (valid_int) cfg->key_p2_y = ival; }
+    else if (strcmp(key, "key_p2_l") == 0) { if (valid_int) cfg->key_p2_l = ival; }
+    else if (strcmp(key, "key_p2_r") == 0) { if (valid_int) cfg->key_p2_r = ival; }
+    else if (strcmp(key, "key_p2_start") == 0) { if (valid_int) cfg->key_p2_start = ival; }
+    else if (strcmp(key, "key_p2_select") == 0) { if (valid_int) cfg->key_p2_select = ival; }
 }
 
 bool issd_config_load(IssdConfig *cfg, const char *filepath) {
@@ -490,6 +518,19 @@ bool issd_config_save(const IssdConfig *cfg, const char *filepath) {
     fprintf(f, "key_p1_r=%d\n", cfg->key_p1_r);
     fprintf(f, "key_p1_start=%d\n", cfg->key_p1_start);
     fprintf(f, "key_p1_select=%d\n", cfg->key_p1_select);
+    fprintf(f, "keyboard_players=%d\n", cfg->keyboard_players >= 2 ? 2 : 1);
+    fprintf(f, "key_p2_up=%d\n", cfg->key_p2_up);
+    fprintf(f, "key_p2_down=%d\n", cfg->key_p2_down);
+    fprintf(f, "key_p2_left=%d\n", cfg->key_p2_left);
+    fprintf(f, "key_p2_right=%d\n", cfg->key_p2_right);
+    fprintf(f, "key_p2_a=%d\n", cfg->key_p2_a);
+    fprintf(f, "key_p2_b=%d\n", cfg->key_p2_b);
+    fprintf(f, "key_p2_x=%d\n", cfg->key_p2_x);
+    fprintf(f, "key_p2_y=%d\n", cfg->key_p2_y);
+    fprintf(f, "key_p2_l=%d\n", cfg->key_p2_l);
+    fprintf(f, "key_p2_r=%d\n", cfg->key_p2_r);
+    fprintf(f, "key_p2_start=%d\n", cfg->key_p2_start);
+    fprintf(f, "key_p2_select=%d\n", cfg->key_p2_select);
     for (int p = 0; p < ISSD_PROFILE_PLAYERS; p++) {
         const IssdPlayerProfile *profile = &cfg->player_profiles[p];
         fprintf(f, "player_%d_schema=%d\n", p + 1, clamp(profile->schema, 0, 3));

@@ -34,11 +34,38 @@ regaining focus must be released before affecting gameplay.
 
 ## Keyboard
 
-**P1 Keyboard** captures a key for each native action. Escape cancels; fixed
+**Keyboard** captures a key for each native action. Escape cancels; fixed
 host shortcuts (F1–F11, Tab and 1–8) cannot be assigned. Arrow/WASD navigation
 and overlay confirm/cancel stay fixed while the overlay is open. Reset restores
-the original keyboard keys. Keyboard and touch feed P1; independent P2–P4 play
-requires separate gamepads.
+the original keyboard keys of the player shown. The keyboard and touch feed P1;
+P2 can share the keyboard (below), and P3–P4 need gamepads.
+
+### Two players on one keyboard
+
+Open **Keyboard** and set **Keyboard players** to 2. P2 then plays from the
+keyboard as well, in addition to any gamepad assigned to P2, while up to four
+independent gamepads remain supported across P1–P4. **Keyboard player** chooses
+whether the twelve rows edit P1's keys or P2's. The default is one keyboard
+player, so an existing setup does not change.
+
+| P2 default | Input |
+| --- | --- |
+| Arrow keys | Move |
+| `.` | B |
+| `/` | A |
+| `,` | Y |
+| `M` | X |
+| `N` / `H` | L / R |
+| `P` | Start |
+| Right Shift | Select |
+
+With two keyboard players P1 keeps only its own keys, so its legacy aliases
+(the arrow keys, Right Shift, J, U, K and I) are free for P2 to use or rebind.
+A key one player already uses is refused to the other when you bind it. As for
+P1, keys held while a menu closes must be released before they take effect.
+Many keyboards cannot register every combination of keys pressed at once; if
+two players' keys together stop responding, move one player's keys apart.
+The settings are `keyboard_players` and `key_p2_*` in `issd_native.cfg`.
 
 Default action keys retain their documented secondary aliases. Remapping an
 action disables that action's legacy aliases. Keyboard sampling uses the saved

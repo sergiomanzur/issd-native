@@ -1830,10 +1830,37 @@ static uint16_t IssdKeyboardRead(void) {
     for (int bit = 0; bit < 12; bit++) {
         int key = keys[bit];
         if (key > 0 && key < SDL_NUM_SCANCODES && state[key] && !s_keyboard_blocked[key]) mask |= 1u << bit;
-        if (key == defaults[bit]) for (int a = 0; a < 2; a++) {
+        /* With two keyboard players P1 keeps only its own keys: the arrows,
+         * Right Shift, J, U, K and I are spare, so P2 may use or rebind them. */
+        if (key == defaults[bit] && g_issd_config.keyboard_players < 2) for (int a = 0; a < 2; a++) {
             int alias = aliases[bit][a];
             if (alias && state[alias] && !s_keyboard_blocked[alias]) mask |= 1u << bit;
         }
+    }
+    if ((mask & 48u) == 48u) mask &= ~48u;
+    if ((mask & 192u) == 192u) mask &= ~192u;
+    return mask;
+}
+
+/* Player two on the same keyboard. Self-contained on purpose, like the P1
+ * reader above: it shares only the blocked-key table, so a key held when a
+ * menu closed stays ignored until it is released, for both players. */
+static uint16_t IssdKeyboardReadP2(void) {
+    if (g_issd_config.keyboard_players < 2) return 0;
+    const Uint8 *state = SDL_GetKeyboardState(NULL);
+    if (!state) return 0;
+    int keys[12] = { g_issd_config.key_p2_b, g_issd_config.key_p2_y,
+        g_issd_config.key_p2_select, g_issd_config.key_p2_start,
+        g_issd_config.key_p2_up, g_issd_config.key_p2_down,
+        g_issd_config.key_p2_left, g_issd_config.key_p2_right,
+        g_issd_config.key_p2_a, g_issd_config.key_p2_x,
+        g_issd_config.key_p2_l, g_issd_config.key_p2_r };
+    for (int i = 0; i < SDL_NUM_SCANCODES; i++) s_keyboard_blocked[i] &= state[i] != 0;
+    if (!g_input_focused || g_app_background) return 0;
+    uint16_t mask = 0;
+    for (int bit = 0; bit < 12; bit++) {
+        int key = keys[bit];
+        if (key > 0 && key < SDL_NUM_SCANCODES && state[key] && !s_keyboard_blocked[key]) mask |= 1u << bit;
     }
     if ((mask & 48u) == 48u) mask &= ~48u;
     if ((mask & 192u) == 192u) mask &= ~192u;
@@ -3048,7 +3075,10 @@ int main(int argc, char **argv) {
                 for (int player = 0; player < ISSD_LOCAL_PLAYERS; player++)
                     pads[player] = issd_input_read(player, g_overlay_menu.control_schema);
                 pads[0] |= (g_input_focused ? g_pad1_state | touch_bits : 0) & 0xfff;
+                const bool keyboard_p2 = g_issd_config.keyboard_players >= 2;
+                if (!g_headless && keyboard_p2) pads[1] |= IssdKeyboardReadP2() & 0xfff;
                 uint8_t connected = issd_input_connected() | 1u; /* keyboard/touch P1 */
+                if (keyboard_p2) connected |= 2u;       /* keyboard P2 */
                 if (issd_script_active()) {
                     connected |= issd_script_players();
                     for (int player = 0; player < ISSD_LOCAL_PLAYERS; player++)
