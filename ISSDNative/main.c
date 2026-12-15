@@ -9,6 +9,9 @@
 #define SDL_MAIN_HANDLED
 #endif
 #include <SDL.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "types.h"
 #include "snes/snes.h"
@@ -83,14 +86,26 @@ int g_ws_extra = 71;
 
 /* Global SNESRecomp host definitions */
 SpcPlayer *g_spc_player = NULL;
+#ifdef _WIN32
+static SRWLOCK g_apu_srw = SRWLOCK_INIT;
+#else
 static SDL_mutex *g_apu_mutex = NULL;
+#endif
 
 void RtlApuLock(void) {
+#ifdef _WIN32
+    AcquireSRWLockExclusive(&g_apu_srw);
+#else
     if (g_apu_mutex) SDL_LockMutex(g_apu_mutex);
+#endif
 }
 
 void RtlApuUnlock(void) {
+#ifdef _WIN32
+    ReleaseSRWLockExclusive(&g_apu_srw);
+#else
     if (g_apu_mutex) SDL_UnlockMutex(g_apu_mutex);
+#endif
 }
 
 static bool g_audio_producer_wait_enabled;
@@ -104,6 +119,17 @@ static void IssdWaitForAudioProducer(void) {
      * pauses regular production while the consumer drains them. Keep only
      * a safety margin free for the sync/echo acknowledgement work so a
      * stalled device still cannot block a frame forever. */
+    Dsp *dsp = g_snes->apu->dsp;
+    /* Lock-free conservative occupancy check off the audio-thread lock:
+     * sampleWrite is game-thread-owned and sampleRead only increases on the
+     * consumer side, so a stale read can only overestimate occupancy and
+     * fall through to the exact locked path. */
+    uint32_t w = *(volatile uint32_t *)&dsp->sampleWrite;
+    uint32_t r = *(volatile uint32_t *)&dsp->sampleRead;
+    if ((uint32_t)(w - r) < DSP_SAMPLE_RING - 4096) {
+        g_audio_producer_stalled = false;
+        return;
+    }
     uint32_t start = SDL_GetTicks();
     for (;;) {
         RtlApuLock();
@@ -2823,11 +2849,13 @@ int main(int argc, char **argv) {
 
     if (!g_headless && !launcher_started) issd_input_init();
 
+#ifndef _WIN32
     g_apu_mutex = SDL_CreateMutex();
     if (!g_apu_mutex) {
         fprintf(stderr, "[ERROR] SDL_CreateMutex failed: %s\n", SDL_GetError());
         return 1;
     }
+#endif
 
     RtlRegisterGame(&kIssdGameInfo);
     Snes *snes = SnesInit(rom_data, (int)rom_size);
@@ -3678,7 +3706,9 @@ int main(int argc, char **argv) {
         SDL_Quit();
     }
 
+#ifndef _WIN32
     if (g_apu_mutex) SDL_DestroyMutex(g_apu_mutex);
+#endif
     issd_stadium_scene_reset(g_snes ? g_snes->cart : NULL);
     /* One owner per buffer: LoadRomFile's buffer is freed here; every cartridge
      * image the module produced (including one a restart switched to) is freed

@@ -78,6 +78,44 @@ int main(int argc, char **argv) {
     assert(apu->outPorts[1] == 0xF0);
     assert(apu->inPorts[1] == 0 && "do not resend an acknowledged command");
     assert(apu->portClock < 1024);
+  } else if (!strcmp(argv[1], "pending-release")) {
+    /* The driver echoes a token then waits for the CPU to release port 1 to
+     * zero before accepting the next command. The later immediate command
+     * write must let the SPC observe the zero release first. */
+    const uint8_t program[] = {
+      0xE4,0xF5, 0x68,0x11, 0xD0,0xFA, 0xC4,0xF5,  /* wait/echo $11 */
+      0xEB,0xF5, 0xD0,0xFC,                        /* wait for zero */
+      0x8F,0x01,0x20,                              /* mark zero observed */
+      0xE4,0xF5, 0x68,0xCC, 0xD0,0xFA, 0xC4,0xF5,  /* wait/echo $CC */
+      0x8F,0x01,0x21, 0x2F,0xFE,
+    };
+    memcpy(apu->ram + 0x200, program, sizeof(program));
+    assert(RtlApuWriteWaitEcho(&cpu, APUI01, 0x11, false));
+    assert(apu->outPorts[1] == 0x11);
+    apu_writePortNow(apu, 1, 0);  /* CPU release, before next command */
+    assert(RtlApuWriteWaitEcho(&cpu, APUI01, 0xCC, false));
+    assert(apu->ram[0x20] == 1 && "SPC must observe the zero release");
+    assert(apu->ram[0x21] == 1 && "SPC must receive the next command");
+    assert(apu->outPorts[1] == 0xCC && cpu.open_bus == 0xCC);
+    assert(apu->portClock < 1024);
+  } else if (!strcmp(argv[1], "settle-full-window")) {
+    /* After the echo the SPC still has to retire its acknowledge. Here it
+     * polls the port a few times (a backward branch right after a port read,
+     * which looks like an idle poll loop) before the side effect lands.
+     * Ending the settle at the first such branch let the guest send its next
+     * command too early: the real game then timed out waiting for echoes
+     * (voice commentary never played, crowd looped, multi-second freezes). */
+    const uint8_t program[] = {
+      0xE4,0xF5, 0xC4,0xF5,                        /* echo the token */
+      0x8D,0x03,                                   /* mov y,#3 */
+      0xE4,0xF5, 0xDC, 0xD0,0xFB,                  /* poll x3: read, dec y, bne */
+      0x8F,0x01,0x20, 0x2F,0xFE,                   /* side effect, then park */
+    };
+    memcpy(apu->ram + 0x200, program, sizeof(program));
+    assert(RtlApuWriteWaitEcho(&cpu, APUI01, 0x77, false));
+    assert(apu->outPorts[1] == 0x77);
+    assert(apu->ram[0x20] == 1 &&
+           "post-echo settle must run its whole window");
   } else if (!strcmp(argv[1], "catch-up")) {
     /* Blocking handshakes can advance the SPC past the current guest
      * timestamp. A later scheduled port write must not rebase the

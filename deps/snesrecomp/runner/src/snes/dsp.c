@@ -57,7 +57,7 @@ const uint16_t gaussValues[512] = {
   0x513, 0x514, 0x514, 0x515, 0x516, 0x516, 0x517, 0x517, 0x517, 0x518, 0x518, 0x518, 0x518, 0x518, 0x519, 0x519
 };
 
-static void dsp_cycleChannel(Dsp* dsp, int ch);
+static int dsp_cycleChannel(Dsp* dsp, int ch);
 static void dsp_handleEcho(Dsp* dsp, int* outputL, int* outputR);
 static void dsp_handleGain(Dsp* dsp, int ch, bool liveGain);
 static void dsp_decodeBrr(Dsp* dsp, int ch);
@@ -147,11 +147,13 @@ void dsp_cycle(Dsp* dsp) {
   int totalL = 0;
   int totalR = 0;
   for(int i = 0; i < 8; i++) {
-    dsp_cycleChannel(dsp, i);
-    totalL += (dsp->channel[i].sampleOut * dsp->channel[i].volumeL) >> 6;
-    totalR += (dsp->channel[i].sampleOut * dsp->channel[i].volumeR) >> 6;
-    totalL = totalL < -0x8000 ? -0x8000 : (totalL > 0x7fff ? 0x7fff : totalL); // clamp 16-bit
-    totalR = totalR < -0x8000 ? -0x8000 : (totalR > 0x7fff ? 0x7fff : totalR); // clamp 16-bit
+    int sample = dsp_cycleChannel(dsp, i);
+    if (sample != 0) {
+      totalL += (sample * dsp->channel[i].volumeL) >> 6;
+      totalR += (sample * dsp->channel[i].volumeR) >> 6;
+      totalL = totalL < -0x8000 ? -0x8000 : (totalL > 0x7fff ? 0x7fff : totalL); // clamp 16-bit
+      totalR = totalR < -0x8000 ? -0x8000 : (totalR > 0x7fff ? 0x7fff : totalR); // clamp 16-bit
+    }
   }
   totalL = (totalL * dsp->masterVolumeL) >> 7;
   totalR = (totalR * dsp->masterVolumeR) >> 7;
@@ -162,7 +164,11 @@ void dsp_cycle(Dsp* dsp) {
   // matches this canon dry mix. No-op (totalL/R unchanged) when disabled or
   // unproven, so default output is byte-identical. Echo below applies to the
   // chosen dry mix either way.
-  if (dsp->shadow) {
+  if (dsp->shadow
+#if !defined(SNESRECOMP_TRACE)
+      && ((DspShadow*)dsp->shadow)->enabled
+#endif
+      ) {
     int sL = totalL, sR = totalR;
     dsp_shadow_process((DspShadow*)dsp->shadow, dsp, totalL, totalR, &sL, &sR);
     totalL = sL;
@@ -218,6 +224,21 @@ static void dsp_handleEcho(Dsp* dsp, int* outputL, int* outputR) {
     dsp->apu_ram[(adr + 2) & 0xffff] + (dsp->apu_ram[(adr + 3) & 0xffff] << 8)
   );
   dsp->firBufferR[dsp->firBufferIndex] >>= 1;
+#if !defined(SNESRECOMP_TRACE)
+  if (dsp->echoVolumeL == 0 && dsp->echoVolumeR == 0 &&
+      dsp->feedbackVolume == 0 && !dsp->echoWrites) {
+    /* FIR output is multiplied by zero and never written back; the only
+     * visible state is the sample history + ring index. */
+    dsp->firBufferIndex = (uint8_t)((dsp->firBufferIndex + 1) & 7);
+    dsp->echoBufferIndex++;
+    dsp->echoRemain--;
+    if (dsp->echoRemain == 0) {
+      dsp->echoRemain = dsp->echoDelay;
+      dsp->echoBufferIndex = 0;
+    }
+    return;
+  }
+#endif
   // calculate FIR-sum
   int sumL = 0, sumR = 0;
   for(int i = 0; i < 7; i++) {
@@ -277,28 +298,72 @@ static void dsp_handleEcho(Dsp* dsp, int* outputL, int* outputR) {
   }
 }
 
-static void dsp_cycleChannel(Dsp* dsp, int ch) {
+static int dsp_cycleChannel(Dsp* dsp, int ch) {
+  DspChannel *c = &dsp->channel[ch];
+  if (c->pitch == 0 && c->adsrState == 4 && c->gain == 0 && !c->keyOn) {
+    dsp->ram[(ch << 4) | 8] = 0;
+    dsp->ram[(ch << 4) | 9] = 0;
+    c->sampleOut = 0;
+    return 0;
+  }
   // handle pitch counter
-  uint16_t pitch = dsp->channel[ch].pitch;
-  if(ch > 0 && dsp->channel[ch].pitchModulation) {
+  uint16_t pitch = c->pitch;
+  if(ch > 0 && c->pitchModulation) {
     int factor = (dsp->channel[ch - 1].sampleOut >> 4) + 0x400;
     pitch = (pitch * factor) >> 10;
     if(pitch > 0x3fff) pitch = 0x3fff;
   }
-  int newCounter = dsp->channel[ch].pitchCounter + pitch;
+  int newCounter = c->pitchCounter + pitch;
   if(newCounter > 0xffff) {
     // next sample
     dsp_decodeBrr(dsp, ch);
   }
-  dsp->channel[ch].pitchCounter = newCounter;
+  c->pitchCounter = newCounter;
+  if (c->adsrState == 4 && c->gain == 0 && !c->keyOn) {
+    /* A released channel at zero gain is silent and cannot leave release
+     * without key-on (which clears its decode state). Keep pitch/decode state
+     * for phase and ENDx, but skip interpolation/envelope/mix work. */
+    dsp->ram[(ch << 4) | 8] = 0;
+    dsp->ram[(ch << 4) | 9] = 0;
+    c->sampleOut = 0;
+    return 0;
+  }
+  if (c->gain == 0 && !c->keyOn && !dsp->reset &&
+      !(dsp->evenCycle && c->keyOff)) {
+    /* With no key/reset edge and a zero output gain, the envelope can only
+     * stay at zero unless it is a direct gain or runs at a nonzero rate. */
+    bool liveGain = c->useGain;
+    bool doingDirectGain = liveGain && c->directGain;
+    uint16_t rate;
+    if (liveGain) {
+      rate = doingDirectGain ? 0 : c->adsrRates[3];
+    } else {
+      int stage = c->adsrState;
+      if (stage > 2) stage = 2;
+      rate = c->adsrRates[stage];
+    }
+    if ((!doingDirectGain && rate == 0) ||
+        (doingDirectGain && c->gainValue == 0)) {
+      dsp->ram[(ch << 4) | 8] = 0;
+      dsp->ram[(ch << 4) | 9] = 0;
+      c->sampleOut = 0;
+      return 0;
+    }
+  }
+  const bool keyOnNow = dsp->evenCycle && !c->keyOff && c->keyOn;
   int16_t sample = 0;
-  if(dsp->channel[ch].useNoise) {
-    sample = dsp->noiseSample;
-  } else {
-    sample = dsp_getSample(dsp, ch, dsp->channel[ch].pitchCounter >> 12, (dsp->channel[ch].pitchCounter >> 4) & 0xff);
+  if (keyOnNow) {
+    /* A key-on tick must interpolate from the decode state that was live
+     * before key-on clears it. This is a rare once-per-note path. */
+    if(c->useNoise) {
+      sample = dsp->noiseSample;
+    } else {
+      sample = dsp_getSample(dsp, ch, c->pitchCounter >> 12,
+                             (c->pitchCounter >> 4) & 0xff);
+    }
   }
   // Key-on/off is LATCHED and polled every other sample, KOF taking
-  // priority — hardware behavior (and what the snes9x oracle does).
+  // priority - hardware behavior (and what the snes9x oracle does).
   // The inherited port code (`MY_CHANGES`) instead applied KON/KOF
   // immediately inside dsp_write, a hardware deviation kept here since
   // the initial import with no recorded rationale; issue #4 made it a
@@ -308,67 +373,84 @@ static void dsp_cycleChannel(Dsp* dsp, int ch) {
   // as on hardware.
   if(dsp->evenCycle) {
     // handle keyon/off (every other cycle)
-    if(dsp->channel[ch].keyOff) {
+    if(c->keyOff) {
       // go to release
-      dsp->channel[ch].adsrState = 4;
-    } else if(dsp->channel[ch].keyOn) {
-      dsp->channel[ch].keyOn = false;
+      c->adsrState = 4;
+    } else if(c->keyOn) {
+      c->keyOn = false;
       // restart current sample
-      dsp->channel[ch].previousFlags = 0;
-      uint16_t samplePointer = dsp->dirPage + 4 * dsp->channel[ch].srcn;
-      dsp->channel[ch].decodeOffset = dsp->apu_ram[samplePointer];
-      dsp->channel[ch].decodeOffset |= dsp->apu_ram[(samplePointer + 1) & 0xffff] << 8;
-      memset(dsp->channel[ch].decodeBuffer, 0, sizeof(dsp->channel[ch].decodeBuffer));
-      dsp->channel[ch].gain = 0;
+      c->previousFlags = 0;
+      uint16_t samplePointer = dsp->dirPage + 4 * c->srcn;
+      c->decodeOffset = dsp->apu_ram[samplePointer];
+      c->decodeOffset |= dsp->apu_ram[(samplePointer + 1) & 0xffff] << 8;
+      memset(c->decodeBuffer, 0, sizeof(c->decodeBuffer));
+      c->gain = 0;
       // Key-on always enters the ATTACK stage; whether the envelope VALUE
       // follows ADSR or the GAIN program is decided live per tick (the
-      // stage machine is source-independent — see dsp_handleGain).
-      dsp->channel[ch].adsrState = 0;
+      // stage machine is source-independent - see dsp_handleGain).
+      c->adsrState = 0;
     }
   }
   // handle reset
   if(dsp->reset) {
-    dsp->channel[ch].adsrState = 4;
-    dsp->channel[ch].gain = 0;
+    c->adsrState = 4;
+    c->gain = 0;
   }
   // Envelope. The SOURCE (ADSR vs GAIN) is re-read from the live register
-  // state on EVERY tick — hardware behavior (bsnes/blargg run_envelope).
+  // state on EVERY tick - hardware behavior (bsnes/blargg run_envelope).
   // The Capcom driver's standard note-off is a mid-note source switch:
   // clear ADSR1.7 with GAIN preloaded to an exponential decrease, letting
   // the note fade on the GAIN program. The previous code latched the
   // source into adsrState at key-on only, so such voices stayed in
-  // ADSR-sustain (often rate 0 = frozen envelope) and sustained FOREVER —
+  // ADSR-sustain (often rate 0 = frozen envelope) and sustained FOREVER -
   // MMX issue #4's "stuck note". The adsrState value now tracks only the
   // ADSR STAGE (0 attack / 1 decay / 2 sustain / 4 release); stage
   // transitions keep running under GAIN so a switch back to ADSR resumes
   // in the right stage. (Legacy state 3 from old savestates is treated
   // as sustain; its voices necessarily have useGain set.)
-  bool releasing = dsp->channel[ch].adsrState == 4;
-  bool liveGain = !releasing && dsp->channel[ch].useGain;
-  bool doingDirectGain = liveGain && dsp->channel[ch].directGain;
+  bool releasing = c->adsrState == 4;
+  bool liveGain = !releasing && c->useGain;
+  bool doingDirectGain = liveGain && c->directGain;
   uint16_t rate;
   if(releasing) {
     rate = 0;
   } else if(liveGain) {
-    rate = doingDirectGain ? 0 : dsp->channel[ch].adsrRates[3];
+    rate = doingDirectGain ? 0 : c->adsrRates[3];
   } else {
-    int stage = dsp->channel[ch].adsrState;
+    int stage = c->adsrState;
     if(stage > 2) stage = 2;
-    rate = dsp->channel[ch].adsrRates[stage];
+    rate = c->adsrRates[stage];
   }
   if(!releasing && !doingDirectGain && rate != 0) {
-    dsp->channel[ch].rateCounter++;
+    c->rateCounter++;
   }
-  if(releasing || (!doingDirectGain && dsp->channel[ch].rateCounter >= rate && rate != 0)) {
-    if(!releasing) dsp->channel[ch].rateCounter = 0;
+  if(releasing || (!doingDirectGain && c->rateCounter >= rate && rate != 0)) {
+    if(!releasing) c->rateCounter = 0;
     dsp_handleGain(dsp, ch, liveGain);
   }
-  if(doingDirectGain) dsp->channel[ch].gain = dsp->channel[ch].gainValue;
+  if(doingDirectGain) c->gain = c->gainValue;
+  if (!keyOnNow) {
+    if (c->gain == 0) {
+      /* Zero final gain makes the interpolated sample irrelevant; skip the
+       * Gaussian fetch/multiply while still persisting envelope/pitch state. */
+      dsp->ram[(ch << 4) | 8] = 0;
+      dsp->ram[(ch << 4) | 9] = 0;
+      c->sampleOut = 0;
+      return 0;
+    }
+    if(c->useNoise) {
+      sample = dsp->noiseSample;
+    } else {
+      sample = dsp_getSample(dsp, ch, c->pitchCounter >> 12,
+                             (c->pitchCounter >> 4) & 0xff);
+    }
+  }
   // set outputs
-  dsp->ram[(ch << 4) | 8] = dsp->channel[ch].gain >> 4;
-  sample = (sample * dsp->channel[ch].gain) >> 11;
+  dsp->ram[(ch << 4) | 8] = c->gain >> 4;
+  sample = (sample * c->gain) >> 11;
   dsp->ram[(ch << 4) | 9] = sample >> 7;
-  dsp->channel[ch].sampleOut = sample;
+  c->sampleOut = sample;
+  return sample;
 }
 
 static void dsp_handleGain(Dsp* dsp, int ch, bool liveGain) {

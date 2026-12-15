@@ -8,6 +8,7 @@
 
 #include "spc.h"
 #include "apu.h"
+#include "../audio_trace.h"
 
 static const int cyclesPerOpcode[256] = {
   2, 8, 4, 5, 3, 4, 3, 6, 2, 6, 5, 4, 5, 4, 6, 8,
@@ -30,33 +31,102 @@ static const int cyclesPerOpcode[256] = {
 
 static uint8_t spc_read(Spc* spc, uint16_t adr);
 static void spc_write(Spc* spc, uint16_t adr, uint8_t val);
-static uint8_t spc_readOpcode(Spc* spc);
-static uint16_t spc_readOpcodeWord(Spc* spc);
+static inline __attribute__((always_inline)) uint8_t spc_read_i(Spc* spc, uint16_t adr);
+static inline __attribute__((always_inline)) uint8_t spc_read_data_i(Spc* spc, uint16_t adr);
+static inline __attribute__((always_inline)) void spc_write_i(Spc* spc, uint16_t adr, uint8_t val);
+static int s_spc_trace_on;
+static inline __attribute__((always_inline)) uint8_t spc_readOpcode(Spc* spc);
+static inline __attribute__((always_inline)) uint16_t spc_readOpcodeWord(Spc* spc);
 static uint8_t spc_getFlags(Spc* spc);
 static void spc_setFlags(Spc* spc, uint8_t value);
-static void spc_setZN(Spc* spc, uint8_t value);
-static void spc_doBranch(Spc* spc, uint8_t value, bool check);
+static inline __attribute__((always_inline)) void spc_setZN(Spc* spc, uint8_t value);
+static inline __attribute__((always_inline)) void spc_doBranch(Spc* spc, uint8_t value, bool check);
 static uint8_t spc_pullByte(Spc* spc);
 static void spc_pushByte(Spc* spc, uint8_t value);
 static uint16_t spc_pullWord(Spc* spc);
 static void spc_pushWord(Spc* spc, uint16_t value);
 static uint16_t spc_readWord(Spc* spc, uint16_t adrl, uint16_t adrh);
 static void spc_writeWord(Spc* spc, uint16_t adrl, uint16_t adrh, uint16_t value);
-static void spc_doOpcode(Spc* spc, uint8_t opcode);
+static __attribute__((noinline)) void spc_doOpcode_cold(Spc* spc, uint8_t opcode);
 
 // addressing modes and opcode functions not declared, only used after defintions
 
-static uint8_t spc_read(Spc* spc, uint16_t adr) {
-  return apu_cpuRead(spc->apu, adr);
+static __attribute__((noinline)) uint8_t spc_read(Spc* spc, uint16_t adr) {
+  Apu* apu = spc->apu;
+  if ((uint16_t)(adr - 0xf0u) > 0x0fu &&
+      (!apu->romReadable || adr < 0xffc0u))
+    return apu->ram[adr];
+  if ((uint16_t)(adr - 0xf4u) <= 3u) {
+    uint16_t port = (uint16_t)(adr - 0xf4u);
+    uint8_t v = apu->inPorts[port];
+    apu->inPortPending[port] = 0;
+    audio_trace_on_spc_port_read((uint8_t)port, v);
+    return v;
+  }
+  return apu_cpuRead(apu, adr);
 }
 
-static void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
-  apu_cpuWrite(spc->apu, adr, val);
+static __attribute__((noinline)) void spc_write(Spc* spc, uint16_t adr, uint8_t val) {
+  Apu* apu = spc->apu;
+  if (!g_apu_spc_stats_on && (uint16_t)(adr - 0xf0u) > 0x0fu) {
+    apu->ram[adr] = val;
+    return;
+  }
+  if (!g_apu_spc_stats_on && (uint16_t)(adr - 0xf4u) <= 3u) {
+    uint16_t port = (uint16_t)(adr - 0xf4u);
+    audio_trace_on_spc_port_write((uint8_t)port, val);
+    apu->outPorts[port] = val;
+    apu->outPortSeq++;
+    apu->portEventSeq++;
+    return;
+  }
+  apu_cpuWrite(apu, adr, val);
+}
+
+static inline __attribute__((always_inline)) uint8_t spc_read_i(Spc* spc, uint16_t adr) {
+  Apu* apu = spc->apu;
+  if ((uint16_t)(adr - 0xf0u) > 0x0fu &&
+      (!apu->romReadable || adr < 0xffc0u))
+    return apu->ram[adr];
+  return spc_read(spc, adr);
+}
+
+static inline __attribute__((always_inline)) uint8_t spc_read_data_i(Spc* spc, uint16_t adr) {
+  Apu* apu = spc->apu;
+  if ((uint16_t)(adr - 0xf0u) > 0x0fu &&
+      (!apu->romReadable || adr < 0xffc0u))
+    return apu->ram[adr];
+  if ((uint16_t)(adr - 0xf4u) <= 3u) {
+    uint16_t port = (uint16_t)(adr - 0xf4u);
+    uint8_t v = apu->inPorts[port];
+    apu->inPortPending[port] = 0;
+    audio_trace_on_spc_port_read((uint8_t)port, v);
+    return v;
+  }
+  return spc_read(spc, adr);
+}
+
+static inline __attribute__((always_inline)) void spc_write_i(Spc* spc, uint16_t adr, uint8_t val) {
+  Apu* apu = spc->apu;
+  if (!g_apu_spc_stats_on && (uint16_t)(adr - 0xf0u) > 0x0fu) {
+    apu->ram[adr] = val;
+    return;
+  }
+  if (!g_apu_spc_stats_on && (uint16_t)(adr - 0xf4u) <= 3u) {
+    uint16_t port = (uint16_t)(adr - 0xf4u);
+    audio_trace_on_spc_port_write((uint8_t)port, val);
+    apu->outPorts[port] = val;
+    apu->outPortSeq++;
+    apu->portEventSeq++;
+    return;
+  }
+  apu_cpuWrite(apu, adr, val);
 }
 
 Spc* spc_init(Apu* apu) {
   Spc* spc = calloc(1, sizeof(Spc));  /* zero padding: saveload/co-sim hash determinism */
   spc->apu = apu;
+  s_spc_trace_on = getenv("SNESRECOMP_SPC_TRACE") ? 1 : 0;
   return spc;
 }
 
@@ -94,44 +164,36 @@ static uint16_t s_spc_trace_pc[SPC_TRACE_RING];
 static uint8_t s_spc_trace_op[SPC_TRACE_RING];
 static uint32_t s_spc_trace_head = 0;
 static uint32_t s_spc_trace_count = 0;
-static int s_spc_trace_on = -1;
 
-int spc_runOpcode(Spc* spc) {
-  spc->cyclesUsed = 0;
-  if(spc->stopped) return 1;
-  uint8_t opcode = spc_readOpcode(spc);
-  if (s_spc_trace_on < 0)
-    s_spc_trace_on = getenv("SNESRECOMP_SPC_TRACE") ? 1 : 0;
-  if (s_spc_trace_on) {
-    s_spc_trace_pc[s_spc_trace_head] = (uint16_t)(spc->pc - 1);
-    s_spc_trace_op[s_spc_trace_head] = opcode;
-    s_spc_trace_head = (s_spc_trace_head + 1) % SPC_TRACE_RING;
-    if (s_spc_trace_count < SPC_TRACE_RING) s_spc_trace_count++;
-  }
-  spc->cyclesUsed = cyclesPerOpcode[opcode];
-  spc_doOpcode(spc, opcode);
-  if (spc->stopped && s_spc_trace_on) {
-    fprintf(stderr, "[spc] HALT at pc=%04x opcode=%02x (%s) after %u traced insns\n",
-            (unsigned)(spc->pc - 1), opcode,
-            opcode == 0xef ? "SLEEP" : (opcode == 0xff ? "STOP" : "other"),
-            s_spc_trace_count);
-    uint32_t n = s_spc_trace_count < SPC_TRACE_RING ? s_spc_trace_count : SPC_TRACE_RING;
-    uint32_t first = 0;  /* dump the whole ring */
-    uint32_t start = (s_spc_trace_head + SPC_TRACE_RING - n) % SPC_TRACE_RING;
-    for (uint32_t k = first; k < n; k++) {
-      uint32_t idx = (start + k) % SPC_TRACE_RING;
-      fprintf(stderr, "[spc] %04x: %02x\n", s_spc_trace_pc[idx], s_spc_trace_op[idx]);
-    }
-    s_spc_trace_count = 0;  /* dump once */
-  }
-  return spc->cyclesUsed;
+static __attribute__((noinline)) void spc_trace_record(uint16_t op_pc, uint8_t opcode) {
+  s_spc_trace_pc[s_spc_trace_head] = op_pc;
+  s_spc_trace_op[s_spc_trace_head] = opcode;
+  s_spc_trace_head = (s_spc_trace_head + 1) % SPC_TRACE_RING;
+  if (s_spc_trace_count < SPC_TRACE_RING) s_spc_trace_count++;
 }
 
-static uint8_t spc_readOpcode(Spc* spc) {
-  return spc_read(spc, spc->pc++);
+static __attribute__((noinline)) void spc_trace_halt(Spc* spc, uint8_t opcode) {
+  fprintf(stderr, "[spc] HALT at pc=%04x opcode=%02x (%s) after %u traced insns\n",
+          (unsigned)(spc->pc - 1), opcode,
+          opcode == 0xef ? "SLEEP" : (opcode == 0xff ? "STOP" : "other"),
+          s_spc_trace_count);
+  uint32_t n = s_spc_trace_count < SPC_TRACE_RING ? s_spc_trace_count : SPC_TRACE_RING;
+  uint32_t first = 0;  /* dump the whole ring */
+  uint32_t start = (s_spc_trace_head + SPC_TRACE_RING - n) % SPC_TRACE_RING;
+  for (uint32_t k = first; k < n; k++) {
+    uint32_t idx = (start + k) % SPC_TRACE_RING;
+    fprintf(stderr, "[spc] %04x: %02x\n", s_spc_trace_pc[idx], s_spc_trace_op[idx]);
+  }
+  s_spc_trace_count = 0;  /* dump once */
 }
 
-static uint16_t spc_readOpcodeWord(Spc* spc) {
+
+
+static inline __attribute__((always_inline)) uint8_t spc_readOpcode(Spc* spc) {
+  return spc_read_i(spc, spc->pc++);
+}
+
+static inline __attribute__((always_inline)) uint16_t spc_readOpcodeWord(Spc* spc) {
   uint8_t low = spc_readOpcode(spc);
   return low | (spc_readOpcode(spc) << 8);
 }
@@ -159,12 +221,12 @@ static void spc_setFlags(Spc* spc, uint8_t val) {
   spc->c = val & 1;
 }
 
-static void spc_setZN(Spc* spc, uint8_t value) {
+static inline __attribute__((always_inline)) void spc_setZN(Spc* spc, uint8_t value) {
   spc->z = value == 0;
   spc->n = value & 0x80;
 }
 
-static void spc_doBranch(Spc* spc, uint8_t value, bool check) {
+static inline __attribute__((always_inline)) void spc_doBranch(Spc* spc, uint8_t value, bool check) {
   if(check) {
     spc->cyclesUsed += 2; // taken branch: 2 extra cycles
     spc->pc += (int8_t) value;
@@ -192,8 +254,8 @@ static void spc_pushWord(Spc* spc, uint16_t value) {
 }
 
 static uint16_t spc_readWord(Spc* spc, uint16_t adrl, uint16_t adrh) {
-  uint8_t value = spc_read(spc, adrl);
-  return value | (spc_read(spc, adrh) << 8);
+  uint8_t value = spc_read_i(spc, adrl);
+  return value | (spc_read_i(spc, adrh) << 8);
 }
 
 static void spc_writeWord(Spc* spc, uint16_t adrl, uint16_t adrh, uint16_t value) {
@@ -203,32 +265,32 @@ static void spc_writeWord(Spc* spc, uint16_t adrl, uint16_t adrh, uint16_t value
 
 // adressing modes
 
-static uint16_t spc_adrDp(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrDp(Spc* spc) {
   return spc_readOpcode(spc) | (spc->p << 8);
 }
 
-static uint16_t spc_adrAbs(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrAbs(Spc* spc) {
   return spc_readOpcodeWord(spc);
 }
 
-static uint16_t spc_adrInd(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrInd(Spc* spc) {
   return spc->x | (spc->p << 8);
 }
 
-static uint16_t spc_adrIdx(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrIdx(Spc* spc) {
   uint8_t pointer = spc_readOpcode(spc);
   return spc_readWord(spc, ((pointer + spc->x) & 0xff) | (spc->p << 8), ((pointer + spc->x + 1) & 0xff) | (spc->p << 8));
 }
 
-static uint16_t spc_adrImm(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrImm(Spc* spc) {
   return spc->pc++;
 }
 
-static uint16_t spc_adrDpx(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrDpx(Spc* spc) {
   return ((spc_readOpcode(spc) + spc->x) & 0xff) | (spc->p << 8);
 }
 
-static uint16_t spc_adrDpy(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrDpy(Spc* spc) {
   return ((spc_readOpcode(spc) + spc->y) & 0xff) | (spc->p << 8);
 }
 
@@ -240,18 +302,18 @@ static uint16_t spc_adrAby(Spc* spc) {
   return (spc_readOpcodeWord(spc) + spc->y) & 0xffff;
 }
 
-static uint16_t spc_adrIdy(Spc* spc) {
+static inline __attribute__((always_inline)) uint16_t spc_adrIdy(Spc* spc) {
   uint8_t pointer = spc_readOpcode(spc);
   uint16_t adr = spc_readWord(spc, pointer | (spc->p << 8), ((pointer + 1) & 0xff) | (spc->p << 8));
   return (adr + spc->y) & 0xffff;
 }
 
-static uint16_t spc_adrDpDp(Spc* spc, uint16_t* src) {
+static inline __attribute__((always_inline)) uint16_t spc_adrDpDp(Spc* spc, uint16_t* src) {
   *src = spc_readOpcode(spc) | (spc->p << 8);
   return spc_readOpcode(spc) | (spc->p << 8);
 }
 
-static uint16_t spc_adrDpImm(Spc* spc, uint16_t* src) {
+static inline __attribute__((always_inline)) uint16_t spc_adrDpImm(Spc* spc, uint16_t* src) {
   *src = spc->pc++;
   return spc_readOpcode(spc) | (spc->p << 8);
 }
@@ -371,8 +433,8 @@ static void spc_cmpx(Spc* spc, uint16_t adr) {
   spc_setZN(spc, result);
 }
 
-static void spc_cmpy(Spc* spc, uint16_t adr) {
-  uint8_t value = spc_read(spc, adr) ^ 0xff;
+static inline __attribute__((always_inline)) void spc_cmpy(Spc* spc, uint16_t adr) {
+  uint8_t value = spc_read_data_i(spc, adr) ^ 0xff;
   int result = spc->y + value + 1;
   spc->c = result > 0xff;
   spc_setZN(spc, result);
@@ -385,8 +447,8 @@ static void spc_cmpm(Spc* spc, uint16_t dst, uint16_t src) {
   spc_setZN(spc, result);
 }
 
-static void spc_mov(Spc* spc, uint16_t adr) {
-  spc->a = spc_read(spc, adr);
+static inline __attribute__((always_inline)) void spc_mov(Spc* spc, uint16_t adr) {
+  spc->a = spc_read_data_i(spc, adr);
   spc_setZN(spc, spc->a);
 }
 
@@ -395,14 +457,14 @@ static void spc_movx(Spc* spc, uint16_t adr) {
   spc_setZN(spc, spc->x);
 }
 
-static void spc_movy(Spc* spc, uint16_t adr) {
-  spc->y = spc_read(spc, adr);
+static inline __attribute__((always_inline)) void spc_movy(Spc* spc, uint16_t adr) {
+  spc->y = spc_read_data_i(spc, adr);
   spc_setZN(spc, spc->y);
 }
 
-static void spc_movs(Spc* spc, uint16_t adr) {
-  spc_read(spc, adr);
-  spc_write(spc, adr, spc->a);
+static inline __attribute__((always_inline)) void spc_movs(Spc* spc, uint16_t adr) {
+  spc_read_data_i(spc, adr);
+  spc_write_i(spc, adr, spc->a);
 }
 
 static void spc_movsx(Spc* spc, uint16_t adr) {
@@ -410,9 +472,9 @@ static void spc_movsx(Spc* spc, uint16_t adr) {
   spc_write(spc, adr, spc->x);
 }
 
-static void spc_movsy(Spc* spc, uint16_t adr) {
-  spc_read(spc, adr);
-  spc_write(spc, adr, spc->y);
+static inline __attribute__((always_inline)) void spc_movsy(Spc* spc, uint16_t adr) {
+  spc_read_data_i(spc, adr);
+  spc_write_i(spc, adr, spc->y);
 }
 
 static void spc_asl(Spc* spc, uint16_t adr) {
@@ -449,7 +511,7 @@ static void spc_ror(Spc* spc, uint16_t adr) {
   spc_setZN(spc, val);
 }
 
-static void spc_inc(Spc* spc, uint16_t adr) {
+static inline __attribute__((always_inline)) void spc_inc(Spc* spc, uint16_t adr) {
   uint8_t val = spc_read(spc, adr) + 1;
   spc_write(spc, adr, val);
   spc_setZN(spc, val);
@@ -461,7 +523,7 @@ static void spc_dec(Spc* spc, uint16_t adr) {
   spc_setZN(spc, val);
 }
 
-static void spc_doOpcode(Spc* spc, uint8_t opcode) {
+static __attribute__((noinline)) void spc_doOpcode_cold(Spc* spc, uint8_t opcode) {
   switch(opcode) {
     case 0x00: { // nop imp
       // no operation
@@ -1556,4 +1618,27 @@ static void spc_doOpcode(Spc* spc, uint8_t opcode) {
       break;
     }
   }
+}
+
+int spc_runOpcode(Spc* spc) {
+  if (spc->stopped) {
+    spc->cyclesUsed = 0;
+    return 1;
+  }
+  uint16_t op_pc = spc->pc;
+  uint8_t opcode = spc_readOpcode(spc);
+  if (s_spc_trace_on) spc_trace_record(op_pc, opcode);
+  spc->cyclesUsed = cyclesPerOpcode[opcode];
+  switch (opcode) {
+    case 0x7e: spc_cmpy(spc, spc_adrDp(spc)); break;
+    case 0x30: spc_doBranch(spc, spc_readOpcode(spc), spc->n); break;
+    case 0xd0: spc_doBranch(spc, spc_readOpcode(spc), !spc->z); break;
+    case 0xe4: spc_mov(spc, spc_adrDp(spc)); break;
+    case 0xd7: spc_movs(spc, spc_adrIdy(spc)); break;
+    case 0xcb: spc_movsy(spc, spc_adrDp(spc)); break;
+    case 0xfc: spc->y++; spc_setZN(spc, spc->y); break;
+    default: spc_doOpcode_cold(spc, opcode); break;
+  }
+  if (spc->stopped && s_spc_trace_on) spc_trace_halt(spc, opcode);
+  return spc->cyclesUsed;
 }

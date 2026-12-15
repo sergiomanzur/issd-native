@@ -64,16 +64,27 @@ static int s_producer = AUDIO_TRACE_PRODUCER_UNKNOWN;
 static uint64_t s_open_drop_event = UINT64_MAX;
 static uint64_t s_last_snap_ms = 0;
 
-static AudioTraceEvent *push_event(uint8_t type) {
+static inline AudioTraceEvent *push_event_fields(uint8_t type, uint8_t addr,
+                                                  uint8_t val, uint32_t aux) {
   AudioTraceEvent *e = &s_events[s_stats.event_count & (AUDIO_TRACE_EVENT_RING - 1)];
   s_stats.event_count++;
   e->sample_idx = s_stats.produced;
-  e->aux = 0;
+  e->aux = aux;
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+  uint32_t tag = (uint32_t)type | ((uint32_t)addr << 8) |
+                 ((uint32_t)val << 16) | ((uint32_t)(uint8_t)s_producer << 24);
+  __builtin_memcpy(&e->type, &tag, sizeof tag);
+#else
   e->type = type;
-  e->addr = 0;
-  e->val = 0;
+  e->addr = addr;
+  e->val = val;
   e->producer = (uint8_t)s_producer;
+#endif
   return e;
+}
+
+static AudioTraceEvent *push_event(uint8_t type) {
+  return push_event_fields(type, 0, 0, 0);
 }
 
 /* Release-readable readout of the always-on counters.
@@ -130,7 +141,7 @@ static void stats_line(uint32_t ring_fill) {
   fflush(s_stats_out);
 }
 
-static void maybe_snap(uint32_t ring_fill) {
+static __attribute__((noinline)) void maybe_snap(uint32_t ring_fill) {
   uint64_t now = wall_ms();
   if (now - s_last_snap_ms < 1000) return;
   s_last_snap_ms = now;
@@ -159,41 +170,41 @@ void audio_trace_on_output_underflow(uint32_t occupancy) {
   s_stats.occupancy_current = occupancy;
 }
 
+static __attribute__((noinline)) void audio_trace_on_dropped_sample(int16_t l, int16_t r) {
+  if (s_open_drop_event != UINT64_MAX &&
+      s_stats.event_count - s_open_drop_event <= AUDIO_TRACE_EVENT_RING) {
+    s_events[s_open_drop_event & (AUDIO_TRACE_EVENT_RING - 1)].aux++;
+  } else {
+    s_open_drop_event = s_stats.event_count;
+    push_event_fields(AUDIO_TRACE_EV_DROP, 0, 0, 1);
+    s_stats.drop_runs++;
+  }
+  s_stats.dropped++;
+  /* Silent-vs-audible attribution: ring-overflow drops during SPC upload
+   * phases discard digital silence (measured -84 dBFS across a stage
+   * load) - harmless. A drop carrying real signal is the regression that
+   * matters. Threshold 256/32768 ~= -42 dBFS, well above idle noise. */
+  if (l > 256 || l < -256 || r > 256 || r < -256)
+    s_stats.dropped_audible++;
+}
+
 void audio_trace_on_sample(int16_t l, int16_t r, int dropped, uint32_t ring_fill) {
   uint32_t w = (uint32_t)(s_stats.produced & (AUDIO_TRACE_PCM_RING - 1));
   s_pcm[w * 2] = l;
   s_pcm[w * 2 + 1] = r;
-  if (dropped) {
-    if (s_open_drop_event != UINT64_MAX &&
-        s_stats.event_count - s_open_drop_event <= AUDIO_TRACE_EVENT_RING) {
-      s_events[s_open_drop_event & (AUDIO_TRACE_EVENT_RING - 1)].aux++;
-    } else {
-      s_open_drop_event = s_stats.event_count;
-      push_event(AUDIO_TRACE_EV_DROP)->aux = 1;
-      s_stats.drop_runs++;
-    }
-    s_stats.dropped++;
-    /* Silent-vs-audible attribution: ring-overflow drops during SPC upload
-     * phases discard digital silence (measured -84 dBFS across a stage
-     * load) — harmless. A drop carrying real signal is the regression that
-     * matters. Threshold 256/32768 ~= -42 dBFS, well above idle noise. */
-    if (l > 256 || l < -256 || r > 256 || r < -256)
-      s_stats.dropped_audible++;
-  } else {
-    s_open_drop_event = UINT64_MAX;
-  }
-  s_stats.produced++;
+  if (dropped) audio_trace_on_dropped_sample(l, r);
+  else s_open_drop_event = UINT64_MAX;
+  uint64_t produced = s_stats.produced + 1;
+  s_stats.produced = produced;
   if (s_producer == AUDIO_TRACE_PRODUCER_CPU) s_stats.produced_cpu++;
   else if (s_producer == AUDIO_TRACE_PRODUCER_AUDIO) s_stats.produced_audio++;
   if (ring_fill > s_stats.occupancy_highwater) s_stats.occupancy_highwater = ring_fill;
   s_stats.occupancy_current = ring_fill;
-  maybe_snap(ring_fill);
+  if ((produced & 255u) == 0) maybe_snap(ring_fill);
 }
 
 void audio_trace_on_reg_write(uint8_t addr, uint8_t val) {
-  AudioTraceEvent *e = push_event(AUDIO_TRACE_EV_REG);
-  e->addr = addr;
-  e->val = val;
+  push_event_fields(AUDIO_TRACE_EV_REG, addr, val, 0);
   s_stats.reg_writes++;
   if (addr == 0x4c && val != 0) s_stats.kon_writes++;
   s_open_drop_event = UINT64_MAX;
@@ -272,11 +283,7 @@ static uint8_t s_spc_rd_fresh[4], s_cpu_rd_fresh[4];
 static uint8_t s_cpu_wr_pending[4];
 
 static AudioTraceEvent *push_port_event(uint8_t type, uint8_t port, uint8_t val) {
-  AudioTraceEvent *e = push_event(type);
-  e->addr = port;
-  e->val = val;
-  e->aux = (uint32_t)snes_frame_counter;
-  return e;
+  return push_event_fields(type, port, val, (uint32_t)snes_frame_counter);
 }
 
 void audio_trace_on_cpu_port_write(uint8_t port, uint8_t val) {
@@ -339,8 +346,7 @@ uint64_t audio_trace_wall_ms(void) {
 static uint32_t s_max_consume_chunk;
 
 void audio_trace_on_consume(uint64_t read_idx, uint32_t count, uint32_t avail_after) {
-  AudioTraceEvent *e = push_event(AUDIO_TRACE_EV_CONSUME);
-  e->aux = avail_after;
+  push_event_fields(AUDIO_TRACE_EV_CONSUME, 0, 0, avail_after);
   (void)read_idx;
   s_stats.consumed += count;
   s_stats.consume_calls++;

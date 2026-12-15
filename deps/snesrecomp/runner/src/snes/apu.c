@@ -13,6 +13,8 @@
 #include "dsp.h"
 #include "../audio_trace.h"
 
+static void apu_drainPortQueue(Apu* apu);
+
 static const uint8_t bootRom[0x40] = {
   0xcd, 0xef, 0xbd, 0xe8, 0x00, 0xc6, 0x1d, 0xd0, 0xfc, 0x8f, 0xaa, 0xf4, 0x8f, 0xbb, 0xf5, 0x78,
   0xcc, 0xf4, 0xd0, 0xfb, 0x2f, 0x19, 0xeb, 0xf4, 0xd0, 0xfc, 0x7e, 0xf4, 0xd0, 0x0b, 0xe4, 0xf5,
@@ -24,6 +26,7 @@ Apu* apu_init(void) {
   Apu* apu = calloc(1, sizeof(Apu));  /* zero padding: saveload/co-sim hash determinism */
   apu->spc = spc_init(apu);
   apu->dsp = dsp_init(apu->ram);
+  g_apu_spc_stats_on = getenv("SNESRECOMP_SPC_STATS") != NULL;
   apu_clearPortQueue(apu);
   return apu;
 }
@@ -62,11 +65,31 @@ void apu_clearPortQueue(Apu* apu) {
   apu->portLastGuest = 0;
   apu->portLastTarget = 0;
   apu->portTimeValid = false;
+  memset(apu->inPortPending, 0, sizeof(apu->inPortPending));
+  memset(apu->inPortPendingVal, 0, sizeof(apu->inPortPendingVal));
+}
+
+int g_apu_spc_stats_on;
+
+void apu_flushPendingPortWrites(Apu* apu) {
+  apu_drainPortQueue(apu);
+}
+
+void apu_observePendingBeforeWrite(Apu* apu, uint8_t port, uint8_t val,
+                                   uint32_t max_cycles) {
+  port &= 3;
+  if (!apu->inPortPending[port] || apu->inPortPendingVal[port] == val) return;
+  uint32_t n = 0;
+  while (apu->inPortPending[port] && n++ < max_cycles)
+    apu_cycle(apu);
 }
 
 void apu_writePortNow(Apu* apu, uint8_t port, uint8_t val) {
   port &= 3;
   apu->inPorts[port] = val;
+  apu->inPortPending[port] = 1;
+  apu->inPortPendingVal[port] = val;
+  apu->portEventSeq++;
   audio_trace_on_cpu_port_apply(port, val);
 }
 
@@ -189,6 +212,11 @@ bool apu_finishHleTransfer(Apu* apu, uint16_t final_pc,
 }
 
 void apu_saveload(Apu *apu, SaveLoadInfo *sli) {
+  /* Preserve the historical serialized prescaler fields (derived from the
+   * cycle counter rather than decremented every cycle). */
+  apu->timer[0].cycles = (uint8_t)((128u - (apu->cycles & 127u)) & 127u);
+  apu->timer[1].cycles = (uint8_t)((128u - (apu->cycles & 127u)) & 127u);
+  apu->timer[2].cycles = (uint8_t)((16u - (apu->cycles & 15u)) & 15u);
   sli->func(sli, apu->ram, offsetof(Apu, pad) + 6 - offsetof(Apu, ram));
   dsp_saveload(apu->dsp, sli);
   spc_saveload(apu->spc, sli);
@@ -197,42 +225,145 @@ void apu_saveload(Apu *apu, SaveLoadInfo *sli) {
 extern uint64_t g_spc_pc_histogram[0x10000];
 extern int g_spc_pc_max_seen;
 
-void apu_cycle(Apu* apu) {
+static inline __attribute__((always_inline)) void apu_cycle_devices(Apu* apu,
+                                                                     uint32_t apu_cyc) {
+  // handle DSP and timers; prescaler phases derive from the cycle counter.
+  extern uint64_t g_apu_timer0_total_ticks;
+  if ((apu_cyc & 15u) == 0) {
+    if ((apu_cyc & 31u) == 0) {
+      // every 32 cycles
+      dsp_cycle(apu->dsp);
+    }
+    if ((apu_cyc & 127u) == 0) {
+      Timer *t0 = &apu->timer[0];
+      if (t0->enabled && ++t0->divider == t0->target) {
+        t0->divider = 0;
+        t0->counter = (uint8_t)((t0->counter + 1) & 0xf);
+        g_apu_timer0_total_ticks++;
+      }
+      Timer *t1 = &apu->timer[1];
+      if (t1->enabled && ++t1->divider == t1->target) {
+        t1->divider = 0;
+        t1->counter = (uint8_t)((t1->counter + 1) & 0xf);
+      }
+    }
+    Timer *t2 = &apu->timer[2];
+    if (t2->enabled && ++t2->divider == t2->target) {
+      t2->divider = 0;
+      t2->counter = (uint8_t)((t2->counter + 1) & 0xf);
+    }
+  }
+}
+
+static inline __attribute__((always_inline)) void apu_cycle_body(Apu* apu) {
   apu_drainPortQueue(apu);
   if(apu->cpuCyclesLeft == 0) {
-    /* Sample PC right BEFORE running the opcode — so PC reflects the
-     * instruction we're about to execute, not the post-opcode PC. */
-    g_spc_pc_histogram[apu->spc->pc]++;
-    if (apu->spc->pc > g_spc_pc_max_seen) g_spc_pc_max_seen = apu->spc->pc;
+    if (g_apu_spc_stats_on) {
+      /* Sample PC right BEFORE running the opcode - so PC reflects the
+       * instruction we're about to execute, not the post-opcode PC. */
+      g_spc_pc_histogram[apu->spc->pc]++;
+      if (apu->spc->pc > g_spc_pc_max_seen) g_spc_pc_max_seen = apu->spc->pc;
+    }
     apu->cpuCyclesLeft = spc_runOpcode(apu->spc);
   }
   apu->cpuCyclesLeft--;
 
-  if((apu->cycles & 0x1f) == 0) {
-    // every 32 cycles
-    dsp_cycle(apu->dsp);
-  }
-
-  // handle timers
-  extern uint64_t g_apu_timer0_total_ticks;
-  for(int i = 0; i < 3; i++) {
-    if(apu->timer[i].cycles == 0) {
-      apu->timer[i].cycles = i == 2 ? 16 : 128;
-      if(apu->timer[i].enabled) {
-        apu->timer[i].divider++;
-        if(apu->timer[i].divider == apu->timer[i].target) {
-          apu->timer[i].divider = 0;
-          apu->timer[i].counter++;
-          apu->timer[i].counter &= 0xf;
-          if (i == 0) g_apu_timer0_total_ticks++;
-        }
-      }
-    }
-    apu->timer[i].cycles--;
-  }
+  apu_cycle_devices(apu, apu->cycles);
 
   apu->cycles++;
   apu->portClock++;
+}
+
+/* Precondition: port queue is empty and a new SPC opcode is due this cycle. */
+static inline __attribute__((always_inline)) void apu_cycle_opcode_only(Apu* apu) {
+  if (g_apu_spc_stats_on) {
+    g_spc_pc_histogram[apu->spc->pc]++;
+    if (apu->spc->pc > g_spc_pc_max_seen) g_spc_pc_max_seen = apu->spc->pc;
+  }
+  uint8_t used = (uint8_t)spc_runOpcode(apu->spc);
+  apu->cpuCyclesLeft = (uint8_t)(used - 1);
+  apu_cycle_devices(apu, apu->cycles);
+  apu->cycles++;
+  apu->portClock++;
+}
+
+void apu_cycle(Apu* apu) {
+  apu_cycle_body(apu);
+}
+
+/* Fast-forward a run of cycles that cannot touch the queue, execute an
+ * opcode, or cross a DSP/timer boundary (all phases divide 16). */
+static inline __attribute__((always_inline)) uint32_t apu_skip_idle_cycles(
+    Apu* apu, uint32_t budget) {
+  uint32_t step = 16u - (apu->cycles & 15u);
+  if (step > budget) step = budget;
+  if (step > apu->cpuCyclesLeft) step = apu->cpuCyclesLeft;
+  apu->cycles += step;
+  apu->portClock += step;
+  apu->cpuCyclesLeft = (uint8_t)(apu->cpuCyclesLeft - step);
+  return step;
+}
+
+uint32_t apu_advance_until_port_event(Apu* apu, uint32_t max_cycles) {
+  uint32_t seq = apu->portEventSeq;
+  uint32_t n = 0;
+  while (n < max_cycles) {
+    if (apu->portQHead != apu->portQTail) {
+      apu_cycle_body(apu);
+      n++;
+      if (apu->portEventSeq != seq) break;
+      continue;
+    }
+    uint32_t left = apu->cpuCyclesLeft;
+    uint32_t cyc = apu->cycles;
+    if (left == 0) {
+      apu_cycle_opcode_only(apu);
+      n++;
+      if (apu->portEventSeq != seq) break;
+      if (n >= max_cycles) break;
+      left = apu->cpuCyclesLeft;
+      if (left == 0 || (apu->cycles & 15u) == 0) continue;
+      n += apu_skip_idle_cycles(apu, max_cycles - n);
+    } else if ((cyc & 15u) == 0) {
+      apu_cycle_body(apu);
+      n++;
+    } else {
+      n += apu_skip_idle_cycles(apu, max_cycles - n);
+    }
+  }
+  return n;
+}
+
+/* Run exactly `cycles` SPC cycles. Behaviourally identical to calling
+ * apu_cycle() that many times, but skips the per-cycle bookkeeping for the
+ * stretches between opcode starts and device (DSP/timer) boundaries. Used for
+ * the fixed post-echo settle window: it must not stop early, because the SPC
+ * needs the full window to retire its acknowledge (clearing input latches,
+ * starting the commanded sound) before the guest sends its next command. */
+void apu_run_cycles(Apu* apu, uint32_t cycles) {
+  uint32_t n = 0;
+  while (n < cycles) {
+    if (apu->portQHead != apu->portQTail) {
+      apu_cycle_body(apu);
+      n++;
+      continue;
+    }
+    uint32_t left = apu->cpuCyclesLeft;
+    uint32_t cyc = apu->cycles;
+    if (left == 0) {
+      apu_cycle_opcode_only(apu);
+      n++;
+      if (n >= cycles) break;
+      left = apu->cpuCyclesLeft;
+      if (left == 0 || (apu->cycles & 15u) == 0) continue;
+      n += apu_skip_idle_cycles(apu, cycles - n);
+    } else if ((cyc & 15u) == 0) {
+      apu_cycle_body(apu);
+      n++;
+    } else {
+      n += apu_skip_idle_cycles(apu, cycles - n);
+    }
+  }
 }
 
 uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
@@ -255,6 +386,7 @@ uint8_t apu_cpuRead(Apu* apu, uint16_t adr) {
     case 0xf6:
     case 0xf7: {
       uint8_t v = apu->inPorts[adr - 0xf4];
+      apu->inPortPending[adr - 0xf4] = 0;
       audio_trace_on_spc_port_read((uint8_t)(adr - 0xf4), v);
 #if defined(SNESRECOMP_TRACE) && SNESRECOMP_TRACE
       if (getenv("SNESRECOMP_SPC_PORT_TRACE")) {
@@ -302,8 +434,8 @@ SpcWriteRec g_spc_recent_outport_writes[32];
 int g_spc_recent_outport_idx = 0;
 
 void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
-  if (adr < 0x100) g_spc_write_counts[adr]++;
-  if (adr >= 0xF4 && adr <= 0xF7) {
+  if (g_apu_spc_stats_on && adr < 0x100) g_spc_write_counts[adr]++;
+  if (g_apu_spc_stats_on && adr >= 0xF4 && adr <= 0xF7) {
     int port = adr - 0xF4;
     g_spc_outport_value_counts[port * 256 + val]++;
     int i = g_spc_recent_outport_idx++ & 31;
@@ -325,10 +457,16 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
       if(val & 0x10) {
         apu->inPorts[0] = 0;
         apu->inPorts[1] = 0;
+        apu->inPortPending[0] = 0;
+        apu->inPortPending[1] = 0;
+        apu->portEventSeq++;
       }
       if(val & 0x20) {
         apu->inPorts[2] = 0;
         apu->inPorts[3] = 0;
+        apu->inPortPending[2] = 0;
+        apu->inPortPending[3] = 0;
+        apu->portEventSeq++;
       }
       apu->romReadable = val & 0x80;
       break;
@@ -347,6 +485,8 @@ void apu_cpuWrite(Apu* apu, uint16_t adr, uint8_t val) {
     case 0xf7: {
       audio_trace_on_spc_port_write((uint8_t)(adr - 0xf4), val);
       apu->outPorts[adr - 0xf4] = val;
+      apu->outPortSeq++;
+      apu->portEventSeq++;
       break;
     }
     case 0xf8:

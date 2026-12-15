@@ -34,10 +34,22 @@ class AudioHandshakeTest(unittest.TestCase):
             ], check=True)
             for scenario in ("cleared-command", "queued-release", "word-echo",
                              "cleared-word", "post-echo-clear", "startup-delay",
-                             "catch-up"):
+                             "pending-release", "settle-full-window", "catch-up"):
                 with self.subTest(scenario=scenario):
                     result = subprocess.run([str(executable), scenario], capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_frame_sync_never_skips_queued_port_writes(self):
+        """The guest APU cycle and the SPC port clock are different time bases
+        (the SPC clock is offset by every blocking handshake), so comparing
+        them to skip the sync dropped queued CPU port writes and froze the
+        game for seconds waiting on echoes that never came."""
+        rtl = (RUNTIME / "common_rtl.c").read_text(encoding="utf-8")
+        start = rtl.index("void rtl_sync_apu_to_cpu_locked(void) {")
+        body = rtl[start:rtl.index("\n}\n", start)]
+        self.assertIn("apu_runToGuestCycle(", body)
+        self.assertNotIn("portClock >=", body)
+        self.assertNotIn("portClock >", body)
 
 
 if __name__ == "__main__":

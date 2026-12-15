@@ -801,6 +801,8 @@ bool RtlLoadSnapshotFromMemory(const void *data, size_t size) {
   free(rollback);
   RtlApuUnlock();
   if (memory.error) return false;
+  memset(g_snes->apu->inPortPending, 0, sizeof g_snes->apu->inPortPending);
+  memset(g_snes->apu->inPortPendingVal, 0, sizeof g_snes->apu->inPortPendingVal);
   g_snes->beamMasterLast = g_cpu.master_cycles;
   PpuResetWidescreenOamHistory(g_snes->ppu);
   if (g_rtl_game_info && g_rtl_game_info->on_state_loaded)
@@ -1301,40 +1303,62 @@ bool RtlApuWriteWaitEcho(CpuState *cpu, uint16 adr, uint16 val, bool wide) {
    * can hide a command's zero release from the SPC before the next command
    * replaces it (ISSD's voice driver then waits forever at $0AA8). */
   rtl_sync_apu_to_cpu_locked();
+  if (g_snes->apu->portQHead != g_snes->apu->portQTail)
+    apu_flushPendingPortWrites(g_snes->apu);
+  if (wide) {
+    uint8_t hp = (uint8_t)((port + 1) & 3);
+    if (g_snes->apu->inPortPending[hp] &&
+        g_snes->apu->inPortPendingVal[hp] != (uint8_t)(val >> 8))
+      apu_observePendingBeforeWrite(g_snes->apu, hp, (uint8_t)(val >> 8), 512);
+  }
+  if (g_snes->apu->inPortPending[port] &&
+      g_snes->apu->inPortPendingVal[port] != (uint8_t)val)
+    apu_observePendingBeforeWrite(g_snes->apu, port, (uint8_t)val, 512);
   /* Apply this write immediately so the SPC can see and echo it. */
   if (wide)
-    apu_writePortNow(g_snes->apu, (port + 1) & 3, (uint8_t)(val >> 8));
-  apu_writePortNow(g_snes->apu, port, (uint8_t)val);
+    apu_writePortNow_i(g_snes->apu, (port + 1) & 3, (uint8_t)(val >> 8));
+  apu_writePortNow_i(g_snes->apu, port, (uint8_t)val);
 
   bool echoed = false;
   /* The cartridge driver can defer startup commands for 75 timer-0 ticks
    * (307200 SPC cycles). Keep a bounded wait, but allow real initialization
    * to acknowledge instead of fabricating success before it becomes ready. */
   uint32_t remaining = 1u << 20;
-  while (remaining-- != 0) {
-    uint16_t observed = g_snes->apu->outPorts[port];
-    if (wide)
-      observed |= (uint16_t)g_snes->apu->outPorts[(port + 1) & 3] << 8;
-    if (observed == (wide ? val : (uint8_t)val)) {
-      echoed = true;
-      cpu->open_bus = wide ? (uint8_t)(observed >> 8) : (uint8_t)observed;
-      /* Allow SPC to retire post-echo acknowledge (e.g. MOV $F1, #$11
-       * clearing port latches) and the command's immediate side effect
-       * before the guest CPU proceeds and writes the next command. */
-      for (int settle = 0; settle < 64; settle++) {
-        apu_cycle(g_snes->apu);
+  uint32_t out_seq = g_snes->apu->outPortSeq;
+  bool need_check = true;
+  while (remaining != 0) {
+    if (need_check) {
+      uint16_t observed = g_snes->apu->outPorts[port];
+      if (wide)
+        observed |= (uint16_t)g_snes->apu->outPorts[(port + 1) & 3] << 8;
+      if (observed == (wide ? val : (uint8_t)val)) {
+        echoed = true;
+        cpu->open_bus = wide ? (uint8_t)(observed >> 8) : (uint8_t)observed;
+        /* Allow SPC to retire post-echo acknowledge (e.g. MOV $F1, #$11
+         * clearing port latches) and the command's immediate side effect
+         * before the guest CPU proceeds and writes the next command. This
+         * window must run in full: ending it early lets the guest send its
+         * next command before the SPC has acknowledged this one. */
+        apu_run_cycles(g_snes->apu, 64);
+        break;
       }
-      break;
+      need_check = false;
     }
     /* This replaces a guest STA/CMP/BNE loop, not a write followed by reads.
      * The SPC may clear the input latches while acknowledging another sound
      * (ISSD writes CONTROL=$11, clearing ports 0 AND 1). Retry the store so a
      * concurrent voice command is not lost. Do not modify SPC-owned outputs. */
     if (wide && g_snes->apu->inPorts[(port + 1) & 3] != (uint8_t)(val >> 8))
-      apu_writePortNow(g_snes->apu, (port + 1) & 3, (uint8_t)(val >> 8));
+      apu_writePortNow_i(g_snes->apu, (port + 1) & 3, (uint8_t)(val >> 8));
     if (g_snes->apu->inPorts[port] != (uint8_t)val)
-      apu_writePortNow(g_snes->apu, port, (uint8_t)val);
-    apu_cycle(g_snes->apu);
+      apu_writePortNow_i(g_snes->apu, port, (uint8_t)val);
+    uint32_t ran = apu_advance_until_port_event(g_snes->apu, remaining);
+    if (ran == 0) break;
+    remaining -= ran;
+    if (g_snes->apu->outPortSeq != out_seq) {
+      out_seq = g_snes->apu->outPortSeq;
+      need_check = true;
+    }
   }
   if (!echoed) {
     static uint32_t s_warn_count = 0;

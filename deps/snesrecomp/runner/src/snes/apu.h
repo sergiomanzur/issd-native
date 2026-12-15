@@ -59,6 +59,16 @@ struct Apu {
   uint64_t portLastGuest;
   uint64_t portLastTarget;
   bool portTimeValid;
+  /* Host-side input-latch observation state. Set when a CPU write lands on
+   * an input port and cleared when the SPC reads that port (or CONTROL
+   * clears it). Kept outside the serialized guest region. */
+  uint8_t inPortPending[4];
+  uint8_t inPortPendingVal[4];
+  /* Incremented on every SPC outPort write so wait loops can skip polling
+   * the latches on cycles where the SPC cannot have changed them. */
+  uint32_t outPortSeq;
+  /* Incremented whenever a CPU-visible input latch changes (write or clear). */
+  uint32_t portEventSeq;
 };
 
 Apu* apu_init();
@@ -71,7 +81,27 @@ void apu_saveload(Apu *apu, SaveLoadInfo *sli);
 
 /* Immediate visibility is reserved for boot and synchronous protocol code
  * which advances the SPC itself. Caller holds RtlApuLock. */
+void audio_trace_on_cpu_port_apply(uint8_t port, uint8_t val);
 void apu_writePortNow(Apu* apu, uint8_t port, uint8_t val);
+static inline void apu_writePortNow_i(Apu* apu, uint8_t port, uint8_t val) {
+  port &= 3;
+  apu->inPorts[port] = val;
+  apu->inPortPending[port] = 1;
+  apu->inPortPendingVal[port] = val;
+  apu->portEventSeq++;
+  audio_trace_on_cpu_port_apply(port, val);
+}
+/* Apply already-due queued CPU->APU port writes before an immediate write. */
+void apu_flushPendingPortWrites(Apu* apu);
+void apu_observePendingBeforeWrite(Apu* apu, uint8_t port, uint8_t val,
+                                   uint32_t max_cycles);
+extern int g_apu_spc_stats_on;
+/* Advance the SPC in a tight loop until any CPU-visible port changes or
+ * max_cycles expire.  Returns cycles executed. */
+uint32_t apu_advance_until_port_event(Apu* apu, uint32_t max_cycles);
+/* Run exactly `cycles` SPC cycles (same result as that many apu_cycle()
+ * calls, minus the per-cycle bookkeeping). */
+void apu_run_cycles(Apu* apu, uint32_t cycles);
 /* Map a monotonic guest APU-cycle timestamp onto the live SPC timeline and
  * enqueue the write. False means the caller must advance the APU and retry. */
 bool apu_schedulePortWrite(Apu* apu, uint8_t port, uint8_t val,
