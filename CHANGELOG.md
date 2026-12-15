@@ -1,5 +1,27 @@
 # Changelog
 
+## Unreleased
+
+- Reorganise the F1 overlay. The top level now holds the match actions (Resume,
+  Restart Match, Back to Main Menu, Continue, Save/Load State, Volume) and one
+  entry per settings area: **Display & Performance**, Graphics / Readability,
+  Controls, Gameplay Tweaks, Mods, Cartridge Passwords and **System**. Picture
+  and performance settings (aspect, widescreen, filter, internal resolution,
+  target FPS, VSync) move to Display & Performance under headings; Save &
+  Restart, the debug switch and, on Android, Choose ROM / Mods Folder move to
+  System. Back always returns to the row that opened a page, and the cursor
+  skips headings. The dead "Engine: BASELINE" row is gone. A hint line under
+  the list describes the highlighted row, and touch/mouse can now lower a value
+  by tapping the left quarter of its row (previously volume could only go up).
+  Volume is saved as soon as it changes.
+- Add an optional **FPS counter** (Display & Performance, or F9; config key
+  `show_fps`, off by default): presented FPS, game frames per second, and the
+  average and worst frame time over the last half second, in the corner of the
+  safe area. Works on Windows, Linux, Android and PS5.
+- Cut sound-upload hitches at menu and music transitions (the longest burst
+  frame dropped from about 84 ms to 23 ms) while keeping the SPC handshake
+  exact.
+
 ## 0.8.0-beta.3 - 2026-12-14
 
 - Fix intermittent full-speed stalls and audio crackle during title, match play

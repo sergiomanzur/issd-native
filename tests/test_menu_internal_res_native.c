@@ -35,17 +35,16 @@ void issd_touch_set_pad_visible(bool visible) { (void)visible; }
 void issd_touch_set_layout(const int *x,const int *y,const int *s) { (void)x;(void)y;(void)s; }
 int issd_touch_rects(const void **out) { (void)out; return 0; }
 bool issd_touch_center(int c,int *x,int *y) { (void)c;(void)x;(void)y;return false; }
-void issd_request_quit(void) { }
-void issd_restart_application(void) { }
+static int quit_requests, restart_requests;
+void issd_request_quit(void) { quit_requests++; }
+void issd_restart_application(void) { restart_requests++; }
 bool issd_save_match_favorite(const void *p,size_t n,const char *l) { (void)p;(void)n;(void)l; return false; }
 bool issd_save_read_match_favorite(void **p,size_t *n) { *p=NULL; *n=0; return false; }
 bool issd_save_match_favorite_info(char *o,size_t n) { snprintf(o,n,"No favorite"); return false; }
 
-#define ROW_INTERNAL_RES 5
-
 static void select_internal_res_row(void) {
     issd_menu_open();
-    g_overlay_menu.current_item = ROW_INTERNAL_RES;
+    issd_menu_focus_row(ISSD_ROW_INTERNAL_RES);
 }
 
 int main(void) {
@@ -84,7 +83,7 @@ int main(void) {
 
     /* Neighbouring rows must keep working while the row above is inert. */
     g_issd_config.scaling_filter = ISSD_FILTER_NEAREST;
-    g_overlay_menu.current_item = 6; /* Filter */
+    issd_menu_focus_row(ISSD_ROW_FILTER);
     issd_menu_navigate_right();
     assert(g_issd_config.scaling_filter != ISSD_FILTER_NEAREST);
 
@@ -112,7 +111,7 @@ int main(void) {
     /* A legacy load needs two deliberate confirms; navigation cancels it. */
     issd_menu_open();
     legacy = true;
-    g_overlay_menu.current_item = 10;
+    issd_menu_focus_row(ISSD_ROW_LOAD_STATE);
     issd_menu_confirm();
     assert(confirmed_loads == 0);
     assert(strstr(g_overlay_menu.status_message, "Legacy"));
@@ -126,7 +125,7 @@ int main(void) {
 
     /* The password page keeps letter keys separate from main-menu rows. */
     issd_menu_open();
-    g_overlay_menu.current_item = 16;
+    issd_menu_focus_row(ISSD_ROW_OPEN_PASSWORD);
     issd_menu_confirm();
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_PASSWORD);
     issd_menu_navigate_right();
@@ -134,12 +133,12 @@ int main(void) {
     issd_menu_cancel();
     assert(issd_menu_is_open());
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN);
-    assert(g_overlay_menu.current_item == 16);
+    assert(issd_menu_current_row() == ISSD_ROW_OPEN_PASSWORD);
 
     /* Paused rendering must not rehash a full manual snapshot every frame.
      * Changing the slot or context refreshes eligibility; loading revalidates. */
     static uint32_t framebuffer[256 * 224];
-    g_overlay_menu.current_item = 10;
+    issd_menu_focus_row(ISSD_ROW_LOAD_STATE);
     issd_menu_render(framebuffer, 256, 224);
     issd_menu_render(framebuffer, 256, 224);
     assert(slot_queries == 1);
@@ -151,7 +150,7 @@ int main(void) {
     assert(slot_queries == 3);
 
     /* Independent gameplay toggles stack and return to their own main row. */
-    g_overlay_menu.current_item = 17;
+    issd_menu_focus_row(ISSD_ROW_OPEN_GAMEPLAY);
     issd_menu_confirm();
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_GAMEPLAY);
     assert(g_overlay_menu.current_item == 0);
@@ -172,15 +171,18 @@ int main(void) {
     assert(!g_issd_config.gameplay_bug_fixes);
     issd_menu_confirm(); assert(g_issd_config.gameplay_bug_fixes);
     issd_menu_navigate_left(); assert(!g_issd_config.gameplay_bug_fixes);
-    issd_menu_handle_click(30, 105, 256, 224); assert(g_issd_config.gameplay_bug_fixes);
+    /* Row 3 spans y 78..93 (28 below the box top, 16 per row). */
+    issd_menu_handle_click(30, 82, 256, 224); assert(g_issd_config.gameplay_bug_fixes);
     issd_menu_navigate_down(); assert(g_overlay_menu.current_item == 4);
+    /* The page has nine rows, Back last; the cursor wraps around it. */
+    g_overlay_menu.current_item = 8;
     issd_menu_navigate_down(); assert(g_overlay_menu.current_item == 0);
-    issd_menu_navigate_up(); assert(g_overlay_menu.current_item == 4);
+    issd_menu_navigate_up(); assert(g_overlay_menu.current_item == 8);
     issd_menu_confirm();
-    assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item == 17);
+    assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && issd_menu_current_row() == ISSD_ROW_OPEN_GAMEPLAY);
     issd_menu_confirm();
     issd_menu_cancel();
-    assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item == 17);
+    assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && issd_menu_current_row() == ISSD_ROW_OPEN_GAMEPLAY);
     issd_menu_confirm();
     g_overlay_menu.current_item = 2; issd_menu_confirm();
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_MATCH);
@@ -203,7 +205,7 @@ int main(void) {
     issd_menu_render(framebuffer, 256, 224);
     issd_menu_cancel(); assert(g_overlay_menu.page == ISSD_MENU_PAGE_GAMEPLAY);
     issd_menu_cancel(); assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN);
-    g_overlay_menu.current_item = 1;
+    issd_menu_focus_row(ISSD_ROW_OPEN_CONTROLS);
     issd_menu_confirm();
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_CONTROLS);
     g_overlay_menu.current_item = 2;
@@ -241,7 +243,7 @@ int main(void) {
     assert(g_issd_config.touch_size[0] == 105);
     issd_menu_cancel();
     issd_menu_cancel();
-    assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item == 1);
+    assert(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && issd_menu_current_row() == ISSD_ROW_OPEN_CONTROLS);
     int before_close = input_resets;
     issd_menu_close();
     assert(input_resets == before_close + 1);

@@ -81,8 +81,8 @@ void issd_controls_step(int direction) {
 void issd_controls_cancel(void) {
     if (issd_menu_binding_capture()) { issd_controls_end_capture(); return; }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_CONTROLS) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-        g_overlay_menu.current_item = 1;
+        issd_menu_focus_row(ISSD_ROW_OPEN_CONTROLS);
+        return;
     } else {
         g_overlay_menu.current_item = g_overlay_menu.page == ISSD_MENU_PAGE_KEYBOARD ? 16 : 17;
         g_overlay_menu.page = ISSD_MENU_PAGE_CONTROLS;

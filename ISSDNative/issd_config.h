@@ -80,6 +80,7 @@ typedef struct {
     int window_height;
     bool fullscreen;
     bool vsync;
+    bool show_fps;          /* corner overlay: presented FPS, game rate, frame time */
     int target_fps;         /* 60, 120, 144, 165, 240, 0 (uncapped) */
     bool integer_scaling;
     bool scanlines;

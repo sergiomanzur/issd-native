@@ -138,7 +138,7 @@ int main(void) {
     issd_mod_scan_and_load("tests/fixtures/mods");
     issd_menu_init();
     issd_menu_open();
-    g_overlay_menu.current_item = 2;          /* the Mods row */
+    issd_menu_focus_row(ISSD_ROW_OPEN_MODS);
     assert(issd_menu_confirm());
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_MODS);
 
@@ -177,7 +177,7 @@ int main(void) {
     assert(issd_menu_is_open());
 
     /* Apply restarts, which is the only way a roster mod reaches the game. */
-    g_overlay_menu.current_item = 2;
+    issd_menu_focus_row(ISSD_ROW_OPEN_MODS);
     issd_menu_confirm();
     g_overlay_menu.current_item = rows - 2;
     assert(issd_menu_confirm());

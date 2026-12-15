@@ -33,11 +33,11 @@ typedef struct { uint32_t type; } SDL_Event;
 typedef struct { unsigned id; } SDL_Texture;
 static bool g_renderer_reset_pending;
 static int *renderer;
-static SDL_Texture *texture, *source_texture, *menu_texture;
-static int cur_tex_w,cur_tex_h,source_width,source_height,menu_width,menu_height;
+static SDL_Texture *texture, *source_texture, *menu_texture, *fps_texture;
+static int cur_tex_w,cur_tex_h,source_width,source_height,menu_width,menu_height,fps_width,fps_height;
 static unsigned renderer_resets, destroyed;
 static void SDL_DestroyTexture(SDL_Texture *value) {
-    assert(value && value->id < 3);
+    assert(value && value->id < 4);
     assert(!(destroyed & (1u << value->id)));
     destroyed |= 1u << value->id;
     free(value);
@@ -52,8 +52,9 @@ int main(void) {
     int real_renderer=1;
     renderer=&real_renderer;
     texture=make_texture(0); source_texture=make_texture(1); menu_texture=make_texture(2);
+    fps_texture=make_texture(3); /* the FPS counter keeps its own small texture */
     cur_tex_w=768;cur_tex_h=672;source_width=256;source_height=224;
-    menu_width=1920;menu_height=1080;
+    menu_width=1920;menu_height=1080;fps_width=340;fps_height=48;
     SDL_Event event={SDL_RENDER_DEVICE_RESET};
     ProcessInputEvent(&event);
     assert(g_renderer_reset_pending && destroyed==0);
@@ -61,8 +62,9 @@ int main(void) {
     ProcessInputEvent(&event); /* duplicate events coalesce before next present */
     assert(g_renderer_reset_pending && renderer_resets==0);
     CleanupRendererReset();
-    assert(!g_renderer_reset_pending && renderer_resets==1 && destroyed==7);
-    assert(!texture && !source_texture && !menu_texture);
+    assert(!g_renderer_reset_pending && renderer_resets==1 && destroyed==15);
+    assert(!texture && !source_texture && !menu_texture && !fps_texture);
+    assert(!fps_width && !fps_height); /* rebuilt at the next present */
     assert(!cur_tex_w && !cur_tex_h && !source_width && !source_height);
     assert(!menu_width && !menu_height);
     CleanupRendererReset(); assert(renderer_resets==1); /* no double destroy */

@@ -18,6 +18,8 @@ int main(int argc, char **argv) {
     assert(!cfg.enhanced_running_animation);
     assert(!cfg.color_boost && cfg.crt_strength==100);
     assert(cfg.radar_scale == 1);
+    assert(!cfg.show_fps); /* the FPS counter is opt-in */
+    cfg.show_fps = true;
     assert(cfg.hud_scale == 1 && cfg.radar_position == 0 && cfg.radar_opacity == 75);
     IssdConfig preset = cfg;
     preset.output_resolution = 4;
@@ -92,11 +94,13 @@ int main(int argc, char **argv) {
     assert(strstr(contents, "color_boost=0\n"));
     assert(strstr(contents, "crt_strength=100\n"));
     assert(strstr(contents, "ball_outline=0\n"));
+    assert(strstr(contents, "show_fps=1\n"));
 
     IssdConfig loaded;
     if (!issd_config_load(&loaded, argv[1])) return 9;
     assert(loaded.integer_scaling && loaded.output_resolution == 4 && loaded.overlay_scale == 3);
     assert(loaded.camera_mode == ISSD_CAMERA_TACTICAL_WIDE);
+    assert(loaded.show_fps);
     assert(loaded.scaling_filter == ISSD_FILTER_SHARP && loaded.radar_scale == 3);
     assert(loaded.hud_scale == 3 && loaded.radar_position == 4 && loaded.radar_opacity == 50);
     assert(!loaded.ball_outline && loaded.ball_shadow && loaded.player_markers && loaded.player_names);

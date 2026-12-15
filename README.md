@@ -158,6 +158,7 @@ replaces its legacy aliases too:
 | Shift+1–8 / Ctrl+1–8 | Save / load numbered slot |
 | F7 | Cycle presentation FPS limit |
 | F8 | Cycle nearest, linear, and CRT filtering |
+| F9 | Show or hide the FPS counter |
 | F11 | Toggle fullscreen |
 
 ## Mods and Mod Studio

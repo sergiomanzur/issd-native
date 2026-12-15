@@ -2,9 +2,11 @@
 
 This guide describes v0.4.0-beta.1, including enhanced running, Color Boost,
 CRT Strength and widened coin-toss/halftime presentation.
-Open the overlay with Escape/F1 or Guide/Back+Start, scroll to **Graphics /
-Readability**, and use Left/Right to change a setting. Main and Graphics pages
-scroll to keep their selected row visible. Settings save immediately.
+Open the overlay with Escape/F1 or Guide/Back+Start, choose **Graphics /
+Readability**, and use Left/Right to change a setting. Pages scroll to keep
+their selected row visible. Settings save immediately. Aspect, widescreen,
+filter, target FPS, VSync and the FPS counter are also on **Display &
+Performance** (see below).
 
 ## Visual presets and preview
 
@@ -220,6 +222,37 @@ the following turn across all three wider aspects. The shot sequence compares
 consecutive frames to the original center. An actual awarded foul-to-penalty
 transition and a completed shootout remain unverified; the awarded-penalty layout
 selection is covered by native fixtures and original-code tracing.
+
+## Display & Performance and the FPS counter
+
+The overlay's top level holds what a match needs (Resume, Restart Match, Back
+to Main Menu, Continue, Save/Load State, Volume) and one entry per settings
+area. **Display & Performance** groups the picture settings (Aspect,
+Widescreen, Filter, Internal resolution) and the performance ones (Target FPS,
+VSync, **FPS Counter**). **System** holds Save & Restart, the debug switch and,
+on Android, Choose ROM File and Choose Mods Folder. Every Back returns to the
+row that opened the page.
+
+**FPS Counter** (off by default; also **F9** on a keyboard) draws a small panel
+in the top-left corner of the safe area, also while the overlay is open:
+
+```
+60 FPS  GAME 60
+16.7 ms  MAX 18.2
+```
+
+- `FPS` is frames per second handed to the display, so it follows Target FPS
+  and VSync; `GAME` is emulated frames per second and falls below 60 when the
+  game itself is slow (it reads `PAUSED` while the overlay holds the game).
+- `ms` is the mean time between displayed frames and `MAX` the longest, over
+  the last half second. A single stutter shows as a spike in `MAX` even when
+  the FPS figure still looks healthy.
+- `GAME` turns amber below 55 and red below 40; `MAX` turns amber from 34 ms.
+- The panel is a few hundred pixels and is refreshed twice a second, so
+  turning it on costs no measurable frame time. It uses only SDL's performance
+  counter and the shared overlay font, so it is identical on Windows, Linux,
+  Android and PS5, honours Android display cutouts and the PS5 safe area, and
+  follows the overlay text scale.
 
 ## Display recovery and timing reports
 

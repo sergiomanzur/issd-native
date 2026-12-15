@@ -127,38 +127,68 @@ const uint8_t g_issd_font8x8[96][8] = {
     {0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00}  /* 127 */
 };
 
-#ifdef ISSD_ANDROID
-#define MENU_ITEM_PICK_ROM 18
-#define MENU_ITEM_PICK_MODS_FOLDER 19
-#define MENU_ITEM_RESTART 20
-#define MENU_ITEM_QUIT 21
-#define MENU_ITEM_GRAPHICS 22
-#define MENU_ITEM_RESTART_MATCH 23
-#define MENU_ITEM_BACK_MAIN 24
-#define MENU_TOTAL_ITEMS 25
-#else
-#define MENU_ITEM_RESTART 18
-#define MENU_ITEM_QUIT 19
-#define MENU_ITEM_GRAPHICS 20
-#define MENU_ITEM_RESTART_MATCH 21
-#define MENU_ITEM_BACK_MAIN 22
-#define MENU_TOTAL_ITEMS 23
-#endif
+#define ARRAY_COUNT(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
-/* Keep legacy setting IDs stable; put pause actions directly under Resume. */
-static int main_row(int item) {
-    if (item == MENU_ITEM_RESTART_MATCH) return 1;
-    if (item == MENU_ITEM_BACK_MAIN) return 2;
-    return item == 0 ? 0 : item + 2;
+/* List pages are tables of row ids. Layout, navigation, hit testing and
+ * drawing all walk the same table, so reordering the menu is an edit to the
+ * table and nothing else needs to learn where a row went. Code outside this
+ * file asks for a row by id (issd_menu_focus_row) rather than by position.
+ *
+ * Top level: what a player reaches for during a match, then one entry per
+ * settings area. Each area owns its page. */
+static const IssdMenuRow k_main_rows[] = {
+    ISSD_ROW_RESUME, ISSD_ROW_RESTART_MATCH, ISSD_ROW_BACK_TO_MAIN,
+    ISSD_ROW_CONTINUE, ISSD_ROW_SAVE_STATE, ISSD_ROW_LOAD_STATE, ISSD_ROW_VOLUME,
+    ISSD_ROW_OPEN_DISPLAY, ISSD_ROW_OPEN_GRAPHICS, ISSD_ROW_OPEN_CONTROLS,
+    ISSD_ROW_OPEN_GAMEPLAY, ISSD_ROW_OPEN_MODS, ISSD_ROW_OPEN_PASSWORD,
+    ISSD_ROW_OPEN_SYSTEM, ISSD_ROW_QUIT
+};
+static const IssdMenuRow k_display_rows[] = {
+    ISSD_ROW_HEADER_PICTURE, ISSD_ROW_ASPECT, ISSD_ROW_WIDESCREEN,
+    ISSD_ROW_FILTER, ISSD_ROW_INTERNAL_RES,
+    ISSD_ROW_HEADER_PERFORMANCE, ISSD_ROW_TARGET_FPS, ISSD_ROW_VSYNC,
+    ISSD_ROW_SHOW_FPS,
+    ISSD_ROW_BACK
+};
+static const IssdMenuRow k_system_rows[] = {
+#ifdef ISSD_ANDROID
+    ISSD_ROW_HEADER_FILES, ISSD_ROW_PICK_ROM, ISSD_ROW_PICK_MODS_FOLDER,
+#endif
+    ISSD_ROW_HEADER_ADVANCED, ISSD_ROW_DEBUG_JPN,
+    ISSD_ROW_HEADER_SESSION, ISSD_ROW_SAVE_RESTART,
+    ISSD_ROW_BACK
+};
+
+static const IssdMenuRow *list_rows(IssdMenuPage page, int *count) {
+    switch (page) {
+    case ISSD_MENU_PAGE_MAIN:    *count = ARRAY_COUNT(k_main_rows);    return k_main_rows;
+    case ISSD_MENU_PAGE_DISPLAY: *count = ARRAY_COUNT(k_display_rows); return k_display_rows;
+    case ISSD_MENU_PAGE_SYSTEM:  *count = ARRAY_COUNT(k_system_rows);  return k_system_rows;
+    default: *count = 0; return NULL;
+    }
 }
-static int main_item(int row) {
-    if (row == 1) return MENU_ITEM_RESTART_MATCH;
-    if (row == 2) return MENU_ITEM_BACK_MAIN;
-    return row == 0 ? 0 : row - 2;
+static bool page_is_list(IssdMenuPage page) {
+    int count;
+    return list_rows(page, &count) != NULL;
 }
-#define MENU_ITEM_CONTINUE 15
-#define MENU_ITEM_PASSWORD 16
-#define MENU_ITEM_GAMEPLAY 17
+/* Pages with long labels get the wide 400-pixel canvas. */
+static bool page_is_wide(IssdMenuPage page) {
+    return page_is_list(page) || page == ISSD_MENU_PAGE_GRAPHICS ||
+           page == ISSD_MENU_PAGE_GRAPHICS_PREVIEW;
+}
+static bool row_is_header(IssdMenuRow row) {
+    return row == ISSD_ROW_HEADER_PICTURE || row == ISSD_ROW_HEADER_PERFORMANCE ||
+           row == ISSD_ROW_HEADER_FILES || row == ISSD_ROW_HEADER_ADVANCED ||
+           row == ISSD_ROW_HEADER_SESSION;
+}
+static IssdMenuRow list_row_at(IssdMenuPage page, int index) {
+    int count;
+    const IssdMenuRow *rows = list_rows(page, &count);
+    return rows && index >= 0 && index < count ? rows[index] : ISSD_ROW_NONE;
+}
+IssdMenuRow issd_menu_current_row(void) {
+    return list_row_at(g_overlay_menu.page, g_overlay_menu.current_item);
+}
 static int s_legacy_confirm_slot = -2;
 static bool s_continue_dirty = true, s_continue_available;
 static char s_continue_info[128];
@@ -240,14 +270,6 @@ static void mods_open(void) {
     g_overlay_menu.scroll = 0;
 }
 
-/* Replacements are drawn into the enlarged frame, so at 1x there is nothing
- * to put them in. The row says so rather than appearing to do nothing. */
-static const char *issd_menu_hd_pack_label(void) {
-    if (!issd_hd_active()) return "OFF";
-    if (g_issd_config.internal_res == ISSD_RES_1X) return "NEEDS 2X+";
-    return issd_hd_pack_name();
-}
-
 /* What the main menu's Mods row says: enough to know whether anything is
  * on without opening the page. */
 static const char *issd_menu_mods_label(void) {
@@ -316,7 +338,15 @@ void issd_menu_toggle(void) {
     issd_controls_end_capture();
     if (s_reset_input) s_reset_input();
     g_overlay_menu.is_open = !g_overlay_menu.is_open;
-    if (!g_overlay_menu.is_open) g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
+    if (!g_overlay_menu.is_open) {
+        /* The top level remembers its row, so reopening lands where the
+         * player left off. A cursor position on any other page means
+         * nothing there, so start from Resume instead of an arbitrary row. */
+        if (g_overlay_menu.page != ISSD_MENU_PAGE_MAIN) {
+            g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
+            g_overlay_menu.current_item = g_overlay_menu.scroll = 0;
+        }
+    }
     if (g_overlay_menu.is_open) {
         issd_menu_refresh_continue();
         issd_touch_set_pad_visible(true);
@@ -334,6 +364,14 @@ void issd_menu_open(void) {
     issd_touch_set_pad_visible(true);
 }
 
+void issd_menu_open_load_state(int slot) {
+    issd_menu_open();
+    g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
+    issd_menu_focus_row(ISSD_ROW_LOAD_STATE);
+    g_overlay_menu.current_slot = slot;
+    issd_menu_confirm();
+}
+
 static void FillBox(uint32_t *fb, int fb_w, int fb_h, int x, int y, int w, int h, uint32_t color) {
     for (int py = y; py < y + h; py++) {
         if (py < 0 || py >= fb_h) continue;
@@ -348,7 +386,7 @@ void issd_menu_offer_continue(void) {
     if (!issd_save_continue_info(info, sizeof(info))) return;
     issd_menu_open();
     g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-    g_overlay_menu.current_item = MENU_ITEM_CONTINUE;
+    issd_menu_focus_row(ISSD_ROW_CONTINUE);
 }
 
 void issd_menu_close(void) {
@@ -364,8 +402,7 @@ bool issd_menu_is_open(void) {
 
 static void password_ui_result(IssdPasswordUiResult result) {
     if (result == ISSD_PASSWORD_UI_BACK) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-        g_overlay_menu.current_item = MENU_ITEM_PASSWORD;
+        issd_menu_focus_row(ISSD_ROW_OPEN_PASSWORD);
     } else if (result == ISSD_PASSWORD_UI_IMPORTED) {
         issd_menu_notify("Password accepted; restoring campaign", 180);
         issd_menu_close();
@@ -399,14 +436,53 @@ void issd_menu_set_display_metrics(int ow, int oh, int nw, int nh) {
     if (nw > 0 && nh > 0) { s_native_width = nw; s_native_height = nh; }
 }
 static void menu_keep_visible(void) {
-    int count = g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS ? GRAPHICS_ROWS : MENU_TOTAL_ITEMS;
-    int visible = g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS ? s_graphics_visible_rows : s_main_visible_rows;
+    int count, visible;
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) {
+        count = GRAPHICS_ROWS; visible = s_graphics_visible_rows;
+    } else if (list_rows(g_overlay_menu.page, &count)) {
+        visible = s_main_visible_rows;
+    } else {
+        return;
+    }
+    const int selected = g_overlay_menu.current_item;
     if (g_overlay_menu.scroll > count - visible) g_overlay_menu.scroll = count - visible;
-    int selected = g_overlay_menu.page == ISSD_MENU_PAGE_MAIN ? main_row(g_overlay_menu.current_item) : g_overlay_menu.current_item;
     if (selected < g_overlay_menu.scroll) g_overlay_menu.scroll = selected;
     if (selected >= g_overlay_menu.scroll + visible)
         g_overlay_menu.scroll = selected - visible + 1;
+    /* Scrolling up past a section header keeps the header with its first row. */
+    if (selected > 0 && row_is_header(list_row_at(g_overlay_menu.page, selected - 1)) &&
+        g_overlay_menu.scroll > selected - 1)
+        g_overlay_menu.scroll = selected - 1;
     if (g_overlay_menu.scroll < 0) g_overlay_menu.scroll = 0;
+}
+
+void issd_menu_focus_row(IssdMenuRow row) {
+    static const IssdMenuPage pages[] = {
+        ISSD_MENU_PAGE_MAIN, ISSD_MENU_PAGE_DISPLAY, ISSD_MENU_PAGE_SYSTEM
+    };
+    for (int p = 0; p < ARRAY_COUNT(pages); p++) {
+        int count;
+        const IssdMenuRow *rows = list_rows(pages[p], &count);
+        for (int i = 0; i < count; i++) {
+            if (rows[i] != row) continue;
+            g_overlay_menu.page = pages[p];
+            g_overlay_menu.current_item = i;
+            g_overlay_menu.scroll = 0;
+            menu_keep_visible();
+            return;
+        }
+    }
+}
+
+/* Open a list page on its first selectable row. */
+static void list_open(IssdMenuPage page) {
+    int count;
+    const IssdMenuRow *rows = list_rows(page, &count);
+    int first = 0;
+    while (rows && first < count - 1 && row_is_header(rows[first])) first++;
+    g_overlay_menu.page = page;
+    g_overlay_menu.current_item = first;
+    g_overlay_menu.scroll = 0;
 }
 static void graphics_open(void) {
     g_overlay_menu.page = ISSD_MENU_PAGE_GRAPHICS;
@@ -485,8 +561,7 @@ static void gameplay_select(void) {
     int row = g_overlay_menu.current_item;
     if (row == 2) { issd_match_menu_open(); return; }
     if (row == 8) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-        g_overlay_menu.current_item = MENU_ITEM_GAMEPLAY;
+        issd_menu_focus_row(ISSD_ROW_OPEN_GAMEPLAY);
         return;
     }
     if (row == 0) g_issd_config.gameplay_goalkeeper_ai = !g_issd_config.gameplay_goalkeeper_ai;
@@ -503,6 +578,22 @@ static void gameplay_select(void) {
     issd_config_save(&g_issd_config, NULL);
 }
 
+/* Move the cursor on a list page. Section headers are labels, not choices,
+ * so the cursor passes over them; the loop is bounded so a list of nothing
+ * but headers cannot spin. */
+static void list_step(int direction) {
+    int count;
+    const IssdMenuRow *rows = list_rows(g_overlay_menu.page, &count);
+    if (!rows) return;
+    int index = g_overlay_menu.current_item;
+    for (int guard = 0; guard < count; guard++) {
+        index = (index + direction + count) % count;
+        if (!row_is_header(rows[index])) break;
+    }
+    g_overlay_menu.current_item = index;
+    menu_keep_visible();
+}
+
 bool issd_menu_navigate_up(void) {
     s_legacy_confirm_slot = -2;
     if (!g_overlay_menu.is_open) return false;
@@ -515,8 +606,7 @@ bool issd_menu_navigate_up(void) {
         g_overlay_menu.current_item = (g_overlay_menu.current_item + 8) % 9; return true;
     }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_MODS) { mods_step(-1); return true; }
-    g_overlay_menu.current_item = main_item((main_row(g_overlay_menu.current_item) - 1 + MENU_TOTAL_ITEMS) % MENU_TOTAL_ITEMS);
-    menu_keep_visible();
+    list_step(-1);
     return true;
 }
 
@@ -532,181 +622,145 @@ bool issd_menu_navigate_down(void) {
         g_overlay_menu.current_item = (g_overlay_menu.current_item + 1) % 9; return true;
     }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_MODS) { mods_step(1); return true; }
-    g_overlay_menu.current_item = main_item((main_row(g_overlay_menu.current_item) + 1) % MENU_TOTAL_ITEMS);
-    menu_keep_visible();
+    list_step(1);
     return true;
 }
 
 static const int s_fps_presets[] = { 60, 120, 144, 165, 240, 0 };
 #define TOTAL_FPS_PRESETS 6
 
-bool issd_menu_navigate_left(void) {
+static void fps_preset_step(int direction) {
+    int idx = 0;
+    for (int i = 0; i < TOTAL_FPS_PRESETS; i++) {
+        if (g_issd_config.target_fps == s_fps_presets[i]) { idx = i; break; }
+    }
+    idx = (idx + direction + TOTAL_FPS_PRESETS) % TOTAL_FPS_PRESETS;
+    g_issd_config.target_fps = s_fps_presets[idx];
+}
+
+/* The three guest flags the cartridge's own debug/Japanese-build code reads. */
+static void debug_flags_apply(bool on) {
+    const uint8_t v = on ? 1 : 0;
+    g_ram[0x1D854] = v; g_ram[0x1D855] = 0;
+    g_ram[0x1D856] = v; g_ram[0x1D857] = 0;
+    g_ram[0x1D858] = v; g_ram[0x1D859] = 0;
+}
+
+/* Left/right (or a confirm) on a list row: open the area it names, or change
+ * the setting it shows. Display settings are written to disk at once, so a
+ * crash or a killed Android activity cannot lose a choice that was visibly
+ * applied. */
+static void list_adjust(int direction) {
+    bool save = false;
+    switch (issd_menu_current_row()) {
+    case ISSD_ROW_OPEN_DISPLAY:  list_open(ISSD_MENU_PAGE_DISPLAY); return;
+    case ISSD_ROW_OPEN_GRAPHICS: graphics_open(); return;
+    case ISSD_ROW_OPEN_CONTROLS: issd_controls_open(); return;
+    case ISSD_ROW_OPEN_GAMEPLAY:
+        g_overlay_menu.page = ISSD_MENU_PAGE_GAMEPLAY;
+        g_overlay_menu.current_item = 0;
+        return;
+    case ISSD_ROW_OPEN_MODS:     mods_open(); return;
+    case ISSD_ROW_OPEN_SYSTEM:   list_open(ISSD_MENU_PAGE_SYSTEM); return;
+    case ISSD_ROW_ASPECT:
+        g_issd_config.aspect_ratio = (IssdAspectRatio)((g_issd_config.aspect_ratio + direction + ISSD_ASPECT_COUNT) % ISSD_ASPECT_COUNT);
+        save = true;
+        break;
+    case ISSD_ROW_WIDESCREEN:
+        g_issd_config.true_widescreen = !g_issd_config.true_widescreen;
+        save = true;
+        break;
+    case ISSD_ROW_INTERNAL_RES:
+        /* Inert unless the filter actually renders into the scaled buffer. */
+        if (issd_menu_internal_res_applies())
+            g_issd_config.internal_res = (IssdInternalResolution)((g_issd_config.internal_res + direction + 6) % 6);
+        save = true;
+        break;
+    case ISSD_ROW_FILTER:
+        g_issd_config.scaling_filter = (IssdScalingFilter)((g_issd_config.scaling_filter + direction + 4) % 4);
+        save = true;
+        break;
+    case ISSD_ROW_TARGET_FPS:
+        fps_preset_step(direction);
+        save = true;
+        break;
+    case ISSD_ROW_VSYNC:
+        g_issd_config.vsync = !g_issd_config.vsync;
+        save = true;
+        break;
+    case ISSD_ROW_SHOW_FPS:
+        g_issd_config.show_fps = !g_issd_config.show_fps;
+        issd_fps_reset(); /* a fresh reading, not one from before it was off */
+        save = true;
+        break;
+    case ISSD_ROW_SAVE_STATE:
+    case ISSD_ROW_LOAD_STATE:
+        g_overlay_menu.current_slot = (g_overlay_menu.current_slot + direction + 8) % 8;
+        break;
+    case ISSD_ROW_VOLUME: {
+        int volume = g_issd_config.master_volume + direction * 10;
+        g_issd_config.master_volume = volume < 0 ? 0 : volume > 100 ? 100 : volume;
+        save = true;
+        break;
+    }
+    case ISSD_ROW_DEBUG_JPN:
+        g_issd_config.debug_unhooked_code = !g_issd_config.debug_unhooked_code;
+        debug_flags_apply(g_issd_config.debug_unhooked_code);
+        break;
+    default:
+        break;
+    }
+    if (save) issd_config_save(&g_issd_config, NULL);
+}
+
+static bool navigate_horizontal(int direction) {
     s_legacy_confirm_slot = -2;
     if (!g_overlay_menu.is_open) return false;
     if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS_PREVIEW) return true;
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) { graphics_adjust(-1); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item == MENU_ITEM_GRAPHICS) { graphics_open(); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MATCH) { issd_match_menu_adjust(-1); return true; }
-    if (issd_controls_active()) { issd_controls_adjust(-1); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_PASSWORD) { issd_password_ui_left(); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_GAMEPLAY) { gameplay_select(); return true; }
-    if (g_overlay_menu.current_item == MENU_ITEM_GAMEPLAY && g_overlay_menu.page == ISSD_MENU_PAGE_MAIN) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_GAMEPLAY; g_overlay_menu.current_item = 0; return true;
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) { graphics_adjust(direction); return true; }
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_MATCH) { issd_match_menu_adjust(direction); return true; }
+    if (issd_controls_active()) { issd_controls_adjust(direction); return true; }
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_PASSWORD) {
+        if (direction < 0) issd_password_ui_left(); else issd_password_ui_right();
+        return true;
     }
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_GAMEPLAY) { gameplay_select(); return true; }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_MODS) {
         mods_toggle_row(g_overlay_menu.current_item);
         return true;
     }
-    switch (g_overlay_menu.current_item) {
-        case 1: /* Player profiles */
-            issd_controls_open();
-            break;
-        case 2: /* Mods page */
-            mods_open();
-            break;
-        case 3: /* Aspect Ratio */
-            g_issd_config.aspect_ratio = (IssdAspectRatio)((g_issd_config.aspect_ratio - 1 + ISSD_ASPECT_COUNT) % ISSD_ASPECT_COUNT);
-            break;
-        case 4: /* True Widescreen (FOV) */
-            g_issd_config.true_widescreen = !g_issd_config.true_widescreen;
-            break;
-        case 5: /* Internal Resolution */
-            if (!issd_menu_internal_res_applies()) break;
-            g_issd_config.internal_res = (IssdInternalResolution)((g_issd_config.internal_res - 1 + 6) % 6);
-            break;
-        case 6: /* Filter */
-            g_issd_config.scaling_filter = (IssdScalingFilter)((g_issd_config.scaling_filter - 1 + 4) % 4);
-            break;
-        case 7: { /* Target FPS */
-            int idx = 0;
-            for (int i = 0; i < TOTAL_FPS_PRESETS; i++) {
-                if (g_issd_config.target_fps == s_fps_presets[i]) { idx = i; break; }
-            }
-            idx = (idx - 1 + TOTAL_FPS_PRESETS) % TOTAL_FPS_PRESETS;
-            g_issd_config.target_fps = s_fps_presets[idx];
-            break;
-        }
-        case 8: /* VSync */
-            g_issd_config.vsync = !g_issd_config.vsync;
-            break;
-        case 9: /* Save Slot */
-        case 10: /* Load Slot */
-            g_overlay_menu.current_slot = (g_overlay_menu.current_slot - 1 + 8) % 8;
-            break;
-        case 11: /* Master Volume */
-            if (g_issd_config.master_volume >= 10) g_issd_config.master_volume -= 10;
-            break;
-        case 12: /* Engine Mode */
-            /* Reserved legacy setting; no alternate engine exists. */
-            break;
-        case 14: /* HD Tiles: shown here, chosen on the Mods page */
-            mods_open();
-            break;
-        case 13: /* Debug & Japanese Unhooked Code */
-            g_issd_config.debug_unhooked_code = !g_issd_config.debug_unhooked_code;
-            if (g_issd_config.debug_unhooked_code) {
-                g_ram[0x1D854] = 1; g_ram[0x1D855] = 0;
-                g_ram[0x1D856] = 1; g_ram[0x1D857] = 0;
-                g_ram[0x1D858] = 1; g_ram[0x1D859] = 0;
-            } else {
-                g_ram[0x1D854] = 0; g_ram[0x1D855] = 0;
-                g_ram[0x1D856] = 0; g_ram[0x1D857] = 0;
-                g_ram[0x1D858] = 0; g_ram[0x1D859] = 0;
-            }
-            break;
-        default:
-            break;
-    }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item >= 3 && g_overlay_menu.current_item <= 8) issd_config_save(&g_issd_config, NULL);
+    list_adjust(direction);
     return true;
 }
 
-bool issd_menu_navigate_right(void) {
-    s_legacy_confirm_slot = -2;
-    if (!g_overlay_menu.is_open) return false;
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS_PREVIEW) return true;
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) { graphics_adjust(1); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item == MENU_ITEM_GRAPHICS) { graphics_open(); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MATCH) { issd_match_menu_adjust(1); return true; }
-    if (issd_controls_active()) { issd_controls_adjust(1); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_PASSWORD) { issd_password_ui_right(); return true; }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_GAMEPLAY) { gameplay_select(); return true; }
-    if (g_overlay_menu.current_item == MENU_ITEM_GAMEPLAY && g_overlay_menu.page == ISSD_MENU_PAGE_MAIN) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_GAMEPLAY; g_overlay_menu.current_item = 0; return true;
-    }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MODS) {
-        mods_toggle_row(g_overlay_menu.current_item);
+bool issd_menu_navigate_left(void) { return navigate_horizontal(-1); }
+bool issd_menu_navigate_right(void) { return navigate_horizontal(1); }
+
+/* Rows that change how the game is shown or heard, never the game itself.
+ * Confirming one needs no save context, so it must not prepare one. */
+static bool row_is_presentation(IssdMenuRow row) {
+    switch (row) {
+    case ISSD_ROW_ASPECT: case ISSD_ROW_WIDESCREEN: case ISSD_ROW_FILTER:
+    case ISSD_ROW_INTERNAL_RES: case ISSD_ROW_TARGET_FPS: case ISSD_ROW_VSYNC:
+    case ISSD_ROW_SHOW_FPS: case ISSD_ROW_VOLUME: case ISSD_ROW_OPEN_DISPLAY:
+    case ISSD_ROW_OPEN_GRAPHICS: case ISSD_ROW_BACK:
         return true;
+    default:
+        return false;
     }
-    switch (g_overlay_menu.current_item) {
-        case 1: /* Player profiles */
-            issd_controls_open();
-            break;
-        case 2: /* Mods page */
-            mods_open();
-            break;
-        case 3: /* Aspect Ratio */
-            g_issd_config.aspect_ratio = (IssdAspectRatio)((g_issd_config.aspect_ratio + 1) % ISSD_ASPECT_COUNT);
-            break;
-        case 4: /* True Widescreen (FOV) */
-            g_issd_config.true_widescreen = !g_issd_config.true_widescreen;
-            break;
-        case 5: /* Internal Resolution */
-            if (!issd_menu_internal_res_applies()) break;
-            g_issd_config.internal_res = (IssdInternalResolution)((g_issd_config.internal_res + 1) % 6);
-            break;
-        case 6: /* Filter */
-            g_issd_config.scaling_filter = (IssdScalingFilter)((g_issd_config.scaling_filter + 1) % 4);
-            break;
-        case 7: { /* Target FPS */
-            int idx = 0;
-            for (int i = 0; i < TOTAL_FPS_PRESETS; i++) {
-                if (g_issd_config.target_fps == s_fps_presets[i]) { idx = i; break; }
-            }
-            idx = (idx + 1) % TOTAL_FPS_PRESETS;
-            g_issd_config.target_fps = s_fps_presets[idx];
-            break;
-        }
-        case 8: /* VSync */
-            g_issd_config.vsync = !g_issd_config.vsync;
-            break;
-        case 9: /* Save Slot */
-        case 10: /* Load Slot */
-            g_overlay_menu.current_slot = (g_overlay_menu.current_slot + 1) % 8;
-            break;
-        case 11: /* Master Volume */
-            if (g_issd_config.master_volume <= 90) g_issd_config.master_volume += 10;
-            break;
-        case 12: /* Engine Mode */
-            /* Reserved legacy setting; no alternate engine exists. */
-            break;
-        case 14: /* HD Tiles: shown here, chosen on the Mods page */
-            mods_open();
-            break;
-        case 13: /* Debug & Japanese Unhooked Code */
-            g_issd_config.debug_unhooked_code = !g_issd_config.debug_unhooked_code;
-            if (g_issd_config.debug_unhooked_code) {
-                g_ram[0x1D854] = 1; g_ram[0x1D855] = 0;
-                g_ram[0x1D856] = 1; g_ram[0x1D857] = 0;
-                g_ram[0x1D858] = 1; g_ram[0x1D859] = 0;
-            } else {
-                g_ram[0x1D854] = 0; g_ram[0x1D855] = 0;
-                g_ram[0x1D856] = 0; g_ram[0x1D857] = 0;
-                g_ram[0x1D858] = 0; g_ram[0x1D859] = 0;
-            }
-            break;
-        default:
-            break;
-    }
-    if (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN && g_overlay_menu.current_item >= 3 && g_overlay_menu.current_item <= 8) issd_config_save(&g_issd_config, NULL);
-    return true;
+}
+
+/* Rows whose value steps through a range, where the direction matters. */
+static bool row_is_stepper(IssdMenuRow row) {
+    return row == ISSD_ROW_VOLUME || row == ISSD_ROW_ASPECT || row == ISSD_ROW_FILTER ||
+           row == ISSD_ROW_INTERNAL_RES || row == ISSD_ROW_TARGET_FPS;
 }
 
 bool issd_menu_confirm(void) {
     if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS_PREVIEW && g_overlay_menu.is_open) return issd_menu_cancel();
     if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS && g_overlay_menu.is_open) { graphics_adjust(1); return true; }
-    if (s_prepare_save_context && !(g_overlay_menu.page == ISSD_MENU_PAGE_MAIN &&
-        ((g_overlay_menu.current_item >= 3 && g_overlay_menu.current_item <= 8) || g_overlay_menu.current_item == MENU_ITEM_GRAPHICS))) s_prepare_save_context();
+    if (s_prepare_save_context && !(page_is_list(g_overlay_menu.page) &&
+        row_is_presentation(issd_menu_current_row()))) s_prepare_save_context();
     if (!g_overlay_menu.is_open) return false;
     if (g_overlay_menu.page == ISSD_MENU_PAGE_MATCH) { issd_match_menu_confirm(); return true; }
     if (issd_controls_active()) { issd_controls_confirm(); return true; }
@@ -718,8 +772,7 @@ bool issd_menu_confirm(void) {
     if (g_overlay_menu.page == ISSD_MENU_PAGE_MODS) {
         const int row = g_overlay_menu.current_item;
         if (row == mods_row_back()) {
-            g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-            g_overlay_menu.current_item = 2;
+            issd_menu_focus_row(ISSD_ROW_OPEN_MODS);
         } else if (row == mods_row_apply()) {
             mods_store_selection();
             issd_config_save(&g_issd_config, NULL);
@@ -729,42 +782,42 @@ bool issd_menu_confirm(void) {
         }
         return true;
     }
-    switch (g_overlay_menu.current_item) {
-        case MENU_ITEM_RESTART_MATCH:
+    switch (issd_menu_current_row()) {
+        case ISSD_ROW_RESUME:
+            issd_menu_close();
+            break;
+        case ISSD_ROW_RESTART_MATCH:
             if (issd_match_restart()) {
                 issd_menu_notify("Match restarted", 150); issd_menu_close();
             } else issd_menu_notify(issd_match_error(), 240);
             break;
-        case MENU_ITEM_BACK_MAIN:
+        case ISSD_ROW_BACK_TO_MAIN:
             if (issd_match_back_main()) {
                 issd_menu_notify(issd_match_at_main_menu() ? "Returned to main menu" : "Returning to main menu...", issd_match_at_main_menu() ? 150 : 1800); issd_menu_close();
             } else issd_menu_notify(issd_match_error(), 240);
             break;
-        case 0: /* Resume */
-            issd_menu_close();
-            break;
-        case 2: /* Mods page */
-            mods_open();
-            break;
-        case MENU_ITEM_GRAPHICS: graphics_open(); break;
-        case MENU_ITEM_PASSWORD:
+        case ISSD_ROW_OPEN_PASSWORD:
             issd_password_ui_open();
             g_overlay_menu.page = ISSD_MENU_PAGE_PASSWORD;
             break;
-        case MENU_ITEM_GAMEPLAY:
-            g_overlay_menu.page = ISSD_MENU_PAGE_GAMEPLAY;
-            g_overlay_menu.current_item = 0;
+        case ISSD_ROW_OPEN_DISPLAY:
+        case ISSD_ROW_OPEN_GRAPHICS:
+        case ISSD_ROW_OPEN_CONTROLS:
+        case ISSD_ROW_OPEN_GAMEPLAY:
+        case ISSD_ROW_OPEN_MODS:
+        case ISSD_ROW_OPEN_SYSTEM:
+        case ISSD_ROW_ASPECT:
+        case ISSD_ROW_WIDESCREEN:
+        case ISSD_ROW_FILTER:
+        case ISSD_ROW_INTERNAL_RES:
+        case ISSD_ROW_TARGET_FPS:
+        case ISSD_ROW_VSYNC:
+        case ISSD_ROW_SHOW_FPS:
+        case ISSD_ROW_VOLUME:
+        case ISSD_ROW_DEBUG_JPN:
+            list_adjust(1);
             break;
-        case 1: /* Next Schema */
-        case 3: /* Aspect */
-        case 4: /* True Widescreen */
-        case 5: /* Res */
-        case 6: /* Filter */
-        case 7: /* FPS */
-        case 8: /* VSync */
-            issd_menu_navigate_right();
-            break;
-        case 9: { /* Save State */
+        case ISSD_ROW_SAVE_STATE: {
             if (issd_save_to_slot(g_overlay_menu.current_slot, NULL)) {
                 issd_menu_refresh_continue();
                 snprintf(g_overlay_menu.status_message, sizeof(g_overlay_menu.status_message),
@@ -775,7 +828,7 @@ bool issd_menu_confirm(void) {
             }
             break;
         }
-        case 10: { /* Load State */
+        case ISSD_ROW_LOAD_STATE: {
             bool allow_legacy = s_legacy_confirm_slot == g_overlay_menu.current_slot;
             if (issd_save_is_legacy(g_overlay_menu.current_slot) && !allow_legacy) {
                 s_legacy_confirm_slot = g_overlay_menu.current_slot;
@@ -795,7 +848,7 @@ bool issd_menu_confirm(void) {
             }
             break;
         }
-        case MENU_ITEM_CONTINUE: {
+        case ISSD_ROW_CONTINUE: {
             if (issd_save_continue()) {
                 const char *message = issd_save_error();
                 issd_menu_notify(message[0] ? message : "Campaign continued", 180);
@@ -806,13 +859,7 @@ bool issd_menu_confirm(void) {
             }
             break;
         }
-        case 11: /* Volume */
-        case 12: /* Engine Mode */
-        case 13: /* Debug & JPN Mode */
-        case 14: /* HD Tiles */
-            issd_menu_navigate_right();
-            break;
-        case MENU_ITEM_RESTART: /* Save & Restart */
+        case ISSD_ROW_SAVE_RESTART:
             /* A mod pack is applied to the cartridge image before the
              * engine boots, and rosters are cached as a match loads, so
              * choosing one mid-session changes nothing until the game
@@ -820,20 +867,22 @@ bool issd_menu_confirm(void) {
             issd_config_save(&g_issd_config, NULL);
             issd_restart_application();
             break;
-        case MENU_ITEM_QUIT: /* Save & Quit */
+        case ISSD_ROW_QUIT: /* Save & Quit */
             issd_config_save(&g_issd_config, NULL);
             issd_request_quit();
             break;
 #ifdef ISSD_ANDROID
-        case MENU_ITEM_PICK_ROM:
+        case ISSD_ROW_PICK_ROM:
             issd_android_pick_rom();
             issd_menu_notify("Choose ROM in Android picker", 180);
             break;
-        case MENU_ITEM_PICK_MODS_FOLDER:
+        case ISSD_ROW_PICK_MODS_FOLDER:
             issd_android_pick_mods_folder();
             issd_menu_notify("Choose mods folder in Android picker", 180);
             break;
 #endif
+        case ISSD_ROW_BACK:
+            return issd_menu_cancel();
         default:
             break;
     }
@@ -846,14 +895,13 @@ bool issd_menu_cancel(void) {
         g_overlay_menu.current_item = 15; menu_keep_visible(); return true;
     }
     if (g_overlay_menu.is_open && g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_MAIN; g_overlay_menu.current_item = MENU_ITEM_GRAPHICS; menu_keep_visible(); return true;
+        issd_menu_focus_row(ISSD_ROW_OPEN_GRAPHICS); return true;
     }
     if (g_overlay_menu.is_open && g_overlay_menu.page == ISSD_MENU_PAGE_MATCH) { issd_match_menu_cancel(); return true; }
     if (!g_overlay_menu.is_open) return false;
     if (issd_controls_active()) { issd_controls_cancel(); return true; }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_GAMEPLAY) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-        g_overlay_menu.current_item = MENU_ITEM_GAMEPLAY;
+        issd_menu_focus_row(ISSD_ROW_OPEN_GAMEPLAY);
         return true;
     }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_PASSWORD) {
@@ -861,8 +909,16 @@ bool issd_menu_cancel(void) {
         return true;
     }
     if (g_overlay_menu.page == ISSD_MENU_PAGE_MODS) {
-        g_overlay_menu.page = ISSD_MENU_PAGE_MAIN;
-        g_overlay_menu.current_item = 2;
+        issd_menu_focus_row(ISSD_ROW_OPEN_MODS);
+        return true;
+    }
+    /* A list page's Back (or Escape) returns to the row that opened it. */
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_DISPLAY) {
+        issd_menu_focus_row(ISSD_ROW_OPEN_DISPLAY);
+        return true;
+    }
+    if (g_overlay_menu.page == ISSD_MENU_PAGE_SYSTEM) {
+        issd_menu_focus_row(ISSD_ROW_OPEN_SYSTEM);
         return true;
     }
     issd_menu_close();
@@ -879,9 +935,10 @@ bool issd_menu_handle_click(int fb_x, int fb_y, int width, int height) {
         return true;
     }
 
-    int box_w = (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN || g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) && width >= 400 ? 384 : 240;
+    const bool wide = page_is_wide(g_overlay_menu.page);
+    int box_w = wide && width >= 400 ? 384 : 240;
     menu_fit_height(height);
-    int box_h = height < 224 && (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN || g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) ? height - 4 : 220;
+    int box_h = height < 224 && wide ? height - 4 : 220;
     int box_x = (width - box_w) / 2;
     int box_y = (height - box_h) / 2;
     if (box_x < 0) box_x = 0;
@@ -942,19 +999,25 @@ bool issd_menu_handle_click(int fb_x, int fb_y, int width, int height) {
         else if (fb_y >= box_y + box_h - 22) issd_menu_cancel();
         return true;
     }
+
+    /* A list page (top level, display, system). */
     menu_keep_visible();
-    /* Main Menu Page */
-    menu_keep_visible();
+    int count;
+    const IssdMenuRow *rows = list_rows(g_overlay_menu.page, &count);
+    if (!rows) return true;
     int start_y = box_y + 18;
     int row_h = 12;
-    for (int i = g_overlay_menu.scroll; i < MENU_TOTAL_ITEMS && i < g_overlay_menu.scroll + s_main_visible_rows; i++) {
+    for (int i = g_overlay_menu.scroll; i < count && i < g_overlay_menu.scroll + s_main_visible_rows; i++) {
         int item_y = start_y + (i - g_overlay_menu.scroll) * row_h;
         if (fb_y >= item_y && fb_y < item_y + row_h) {
-            g_overlay_menu.current_item = main_item(i);
+            if (row_is_header(rows[i])) return true;
+            g_overlay_menu.current_item = i;
             if (fb_x > box_x + box_w * 3 / 4) {
                 issd_menu_navigate_right();
-            } else if (fb_x > box_x + box_w / 2) {
-                issd_menu_confirm();
+            } else if (fb_x < box_x + box_w / 4 && row_is_stepper(rows[i])) {
+                /* Touch and mouse have no arrow keys: the left quarter of a
+                 * value row steps it down, so volume can be lowered too. */
+                issd_menu_navigate_left();
             } else {
                 issd_menu_confirm();
             }
@@ -962,7 +1025,7 @@ bool issd_menu_handle_click(int fb_x, int fb_y, int width, int height) {
         }
     }
 
-    /* Tapping on the bottom status/footer area */
+    /* Tapping on the bottom status/footer area: back (or close, at the top). */
     if (fb_y >= box_y + box_h - 22) {
         issd_menu_cancel();
         return true;
@@ -1205,6 +1268,253 @@ static void render_graphics(uint32_t *fb, int width, int height, int bx, int by,
     DrawString(fb,width,height,bx+8,by+bh-10,"< >:Change  ESC:Back",0xFF888888);
 }
 
+/* ------------------------------------------------------- list-page text */
+
+static const char *aspect_label(void) {
+    switch (g_issd_config.aspect_ratio) {
+    case ISSD_ASPECT_4_3:       return "4:3 CRT";
+    case ISSD_ASPECT_8_7:       return "8:7 PIXEL";
+    case ISSD_ASPECT_16_9:      return "16:9 WIDE";
+    case ISSD_ASPECT_16_10:     return "16:10 PC";
+    case ISSD_ASPECT_21_9:      return "21:9 ULTRA";
+    case ISSD_ASPECT_AUTHENTIC: return "AUTHENTIC 320";
+    case ISSD_ASPECT_FIT:       return "FIT PIXEL PERFECT";
+    default:                    return "INTEGER";
+    }
+}
+
+static const char *filter_label(void) {
+    switch (g_issd_config.scaling_filter) {
+    case ISSD_FILTER_NEAREST: return "NEAREST (SHARP)";
+    case ISSD_FILTER_LINEAR:  return "LINEAR (SMOOTH)";
+    case ISSD_FILTER_SHARP:   return "SHARP (INTEGER+LINEAR)";
+    default:                  return "CRT SCANLINES";
+    }
+}
+
+/* "Label:      <value>": values line up in one column down a page. */
+static void setting_text(char *out, size_t size, const char *label, const char *value) {
+    snprintf(out, size, "%-13s<%s>", label, value);
+}
+
+static void row_label(IssdMenuRow row, char *out, size_t size) {
+    char value[48];
+    out[0] = 0;
+    switch (row) {
+    case ISSD_ROW_RESUME:
+        snprintf(out, size, "Resume Match");
+        break;
+    case ISSD_ROW_RESTART_MATCH:
+        snprintf(out, size, "Restart Match%s", issd_match_can_restart() ? "" : " (unavailable)");
+        break;
+    case ISSD_ROW_BACK_TO_MAIN:
+        snprintf(out, size, "Back to Main Menu%s", issd_match_can_back_main() ? "" : " (unavailable)");
+        break;
+    case ISSD_ROW_CONTINUE:
+        refresh_continue_info();
+        snprintf(out, size, "%s", s_continue_available ? "Continue Campaign" : "Continue: unavailable");
+        break;
+    case ISSD_ROW_SAVE_STATE:
+        snprintf(value, sizeof value, "Slot %d", g_overlay_menu.current_slot + 1);
+        setting_text(out, size, "Save State:", value);
+        break;
+    case ISSD_ROW_LOAD_STATE:
+        refresh_slot_info();
+        snprintf(value, sizeof value, "Slot %d%s", g_overlay_menu.current_slot + 1,
+                 s_slot_available ? "" : " (---)");
+        setting_text(out, size, "Load State:", value);
+        break;
+    case ISSD_ROW_VOLUME:
+        snprintf(value, sizeof value, "%d%%", g_issd_config.master_volume);
+        setting_text(out, size, "Volume:", value);
+        break;
+    case ISSD_ROW_OPEN_DISPLAY:  snprintf(out, size, "Display & Performance..."); break;
+    case ISSD_ROW_OPEN_GRAPHICS: snprintf(out, size, "Graphics / Readability..."); break;
+    case ISSD_ROW_OPEN_CONTROLS: snprintf(out, size, "Controls / Profiles..."); break;
+    case ISSD_ROW_OPEN_GAMEPLAY: snprintf(out, size, "Gameplay Tweaks..."); break;
+    case ISSD_ROW_OPEN_MODS:
+        setting_text(out, size, "Mods...", issd_menu_mods_label());
+        break;
+    case ISSD_ROW_OPEN_PASSWORD: snprintf(out, size, "Cartridge Passwords..."); break;
+    case ISSD_ROW_OPEN_SYSTEM:   snprintf(out, size, "System..."); break;
+    case ISSD_ROW_QUIT:          snprintf(out, size, "Quit (checkpoint kept)"); break;
+
+    case ISSD_ROW_HEADER_PICTURE:     snprintf(out, size, "-- PICTURE --"); break;
+    case ISSD_ROW_HEADER_PERFORMANCE: snprintf(out, size, "-- PERFORMANCE --"); break;
+    case ISSD_ROW_HEADER_FILES:       snprintf(out, size, "-- FILES --"); break;
+    case ISSD_ROW_HEADER_ADVANCED:    snprintf(out, size, "-- ADVANCED --"); break;
+    case ISSD_ROW_HEADER_SESSION:     snprintf(out, size, "-- SESSION --"); break;
+
+    case ISSD_ROW_ASPECT:
+        setting_text(out, size, "Aspect:", aspect_label());
+        break;
+    case ISSD_ROW_WIDESCREEN:
+        setting_text(out, size, "Widescreen:",
+                     g_issd_config.true_widescreen ? "ON (TRUE FOV)" : "OFF (4:3 NATIVE)");
+        break;
+    case ISSD_ROW_FILTER:
+        setting_text(out, size, "Filter:", filter_label());
+        break;
+    case ISSD_ROW_INTERNAL_RES: {
+        static const int multiple[] = {1, 2, 3, 4, 6, 8};
+        const int m = multiple[g_issd_config.internal_res];
+        if (issd_menu_internal_res_applies())
+            snprintf(value, sizeof value, "%dX (%dx%d)", m, s_native_width * m, s_native_height * m);
+        else
+            snprintf(value, sizeof value, "CRT/SHARP ONLY");
+        setting_text(out, size,
+                     g_issd_config.scaling_filter == ISSD_FILTER_SHARP ? "Sharp Min:" : "Internal:",
+                     value);
+        break;
+    }
+    case ISSD_ROW_TARGET_FPS:
+        if (g_issd_config.target_fps > 0) snprintf(value, sizeof value, "%d Hz", g_issd_config.target_fps);
+        else snprintf(value, sizeof value, "UNCAPPED");
+        setting_text(out, size, "Target FPS:", value);
+        break;
+    case ISSD_ROW_VSYNC:
+        setting_text(out, size, "VSync:", g_issd_config.vsync ? "ON" : "OFF");
+        break;
+    case ISSD_ROW_SHOW_FPS:
+        setting_text(out, size, "FPS Counter:", g_issd_config.show_fps ? "ON" : "OFF");
+        break;
+
+    case ISSD_ROW_PICK_ROM:          snprintf(out, size, "Choose ROM File..."); break;
+    case ISSD_ROW_PICK_MODS_FOLDER:  snprintf(out, size, "Choose Mods Folder..."); break;
+    case ISSD_ROW_DEBUG_JPN:
+        setting_text(out, size, "Debug/JPN:", g_issd_config.debug_unhooked_code ? "ENABLED" : "DISABLED");
+        break;
+    case ISSD_ROW_SAVE_RESTART:      snprintf(out, size, "Save & Restart (applies mods)"); break;
+    case ISSD_ROW_BACK:              snprintf(out, size, "Back"); break;
+    default: break;
+    }
+}
+
+/* One line under the list for the highlighted row. */
+static const char *row_hint(IssdMenuRow row) {
+    switch (row) {
+    case ISSD_ROW_VOLUME:        return "Master volume, saved at once";
+    case ISSD_ROW_OPEN_DISPLAY:  return "Aspect, widescreen, FPS, VSync, counter";
+    case ISSD_ROW_OPEN_GRAPHICS: return "Output size, HUD, radar, camera, preview";
+    case ISSD_ROW_OPEN_CONTROLS: return "Pads, keyboard and touch layouts";
+    case ISSD_ROW_OPEN_GAMEPLAY: return "AI, bug fixes, match rules and time";
+    case ISSD_ROW_OPEN_MODS:
+        /* Replacements are drawn into the enlarged frame, so at 1x there is
+         * nothing to put them in; say so rather than appear to do nothing. */
+        return issd_hd_active() && g_issd_config.internal_res == ISSD_RES_1X
+                   ? "HD tiles need Internal 2X or more" : "Team, stat and HD tile packs";
+    case ISSD_ROW_OPEN_PASSWORD: return "Restore a campaign from a password";
+    case ISSD_ROW_OPEN_SYSTEM:   return "Restart, debug and file options";
+    case ISSD_ROW_QUIT:          return "Saves settings and exits the game";
+    case ISSD_ROW_ASPECT:        return "Screen shape; 4:3 is the original";
+    case ISSD_ROW_WIDESCREEN:    return "More pitch on 16:9 and wider screens";
+    case ISSD_ROW_FILTER:        return "How the picture is scaled to the window";
+    case ISSD_ROW_INTERNAL_RES:
+        return issd_menu_internal_res_applies() ? "Render size before scaling"
+                                                : "Only used by the CRT and SHARP filters";
+    case ISSD_ROW_TARGET_FPS:    return "Display rate; the game itself runs at 60";
+    case ISSD_ROW_VSYNC:         return "Wait for the monitor to refresh";
+    case ISSD_ROW_SHOW_FPS:      return "Corner readout (also F9): FPS, game rate";
+    case ISSD_ROW_DEBUG_JPN:     return "Enables the cartridge's unhooked debug code";
+    case ISSD_ROW_SAVE_RESTART:  return "Saves settings and starts the game again";
+    case ISSD_ROW_PICK_ROM:      return "Pick the cartridge image to play";
+    case ISSD_ROW_PICK_MODS_FOLDER: return "Pick the folder holding mod packs";
+    default:                     return "";
+    }
+}
+
+/* Rows that exist but cannot do anything right now are drawn dim. */
+static bool row_is_dim(IssdMenuRow row) {
+    switch (row) {
+    case ISSD_ROW_RESTART_MATCH:  return !issd_match_can_restart();
+    case ISSD_ROW_BACK_TO_MAIN:   return !issd_match_can_back_main();
+    case ISSD_ROW_CONTINUE:       return !s_continue_available;
+    case ISSD_ROW_INTERNAL_RES:   return !issd_menu_internal_res_applies();
+    default:                      return false;
+    }
+}
+
+static void draw_footer(uint32_t *fb, int width, int height, int box_x, int box_y, int box_h,
+                        int chars, const char *upper, uint32_t upper_colour,
+                        const char *lower, uint32_t lower_colour) {
+    char line[64];
+    if (chars > (int)sizeof line - 1) chars = (int)sizeof line - 1;
+    snprintf(line, sizeof line, "%.*s", chars, upper);
+    DrawString(fb, width, height, box_x + 8, box_y + box_h - 22, line, upper_colour);
+    snprintf(line, sizeof line, "%.*s", chars, lower);
+    DrawString(fb, width, height, box_x + 8, box_y + box_h - 11, line, lower_colour);
+}
+
+static void render_list_page(uint32_t *fb, int width, int height,
+                             int box_x, int box_y, int box_w, int box_h) {
+    int count;
+    const IssdMenuRow *rows = list_rows(g_overlay_menu.page, &count);
+    if (!rows) return;
+    menu_keep_visible();
+    const int first = g_overlay_menu.scroll;
+    const int visible = s_main_visible_rows;
+    const IssdMenuRow current = issd_menu_current_row();
+
+    const char *name = g_overlay_menu.page == ISSD_MENU_PAGE_DISPLAY ? "DISPLAY & PERFORMANCE" :
+                       g_overlay_menu.page == ISSD_MENU_PAGE_SYSTEM  ? "SYSTEM" : "ISSD MENU";
+    char title[48];
+    if (count > visible) {
+        int last = first + visible;
+        if (last > count) last = count;
+        snprintf(title, sizeof title, "%s [%d-%d/%d]", name, first + 1, last, count);
+    } else {
+        snprintf(title, sizeof title, "%s", name);
+    }
+    DrawString(fb, width, height, box_x + 14, box_y + 4, title, 0xFFFFD700);
+
+    const int chars = (box_w - 20) / 8;
+    for (int i = first; i < count && i < first + visible; i++) {
+        const int y = box_y + 18 + (i - first) * 12;
+        char text[64];
+        row_label(rows[i], text, sizeof text);
+        if (chars < (int)strlen(text)) text[chars] = 0;
+        if (row_is_header(rows[i])) {
+            DrawString(fb, width, height, box_x + 14, y, text, 0xFF66CCFF);
+            continue;
+        }
+        const bool selected = i == g_overlay_menu.current_item;
+        const uint32_t colour = selected ? 0xFF00FF66 : row_is_dim(rows[i]) ? 0xFF808080 : 0xFFE0E0E0;
+        if (selected) DrawChar(fb, width, height, box_x + 4, y, '>', colour);
+        DrawString(fb, width, height, box_x + 14, y, text, colour);
+    }
+
+    /* Footer: a status message wins, then what the highlighted row holds. */
+    const int fc = (box_w - 16) / 8;
+    if (g_overlay_menu.status_timer > 0) {
+        g_overlay_menu.status_timer--;
+        const char *message = g_overlay_menu.status_message;
+        const int len = (int)strlen(message);
+        draw_footer(fb, width, height, box_x, box_y, box_h, fc, message, 0xFFFFAA00,
+                    len > fc ? message + fc : "", 0xFFFFAA00);
+    } else if (current == ISSD_ROW_CONTINUE && s_continue_available) {
+        char label[64];
+        const char *when = strrchr(s_continue_info, '(');
+        size_t label_len = when ? (size_t)(when - s_continue_info) : strlen(s_continue_info);
+        if (label_len > sizeof label - 1) label_len = sizeof label - 1;
+        memcpy(label, s_continue_info, label_len);
+        label[label_len] = 0;
+        draw_footer(fb, width, height, box_x, box_y, box_h, fc, label, 0xFFB0B0B0,
+                    when ? when : "A: Continue campaign", 0xFF888888);
+    } else if (current == ISSD_ROW_CONTINUE || current == ISSD_ROW_SAVE_STATE ||
+               current == ISSD_ROW_LOAD_STATE) {
+        if (current != ISSD_ROW_CONTINUE) refresh_slot_info();
+        const char *info = current == ISSD_ROW_CONTINUE ? s_continue_info : s_slot_info;
+        draw_footer(fb, width, height, box_x, box_y, box_h, fc, info, 0xFFB0B0B0,
+                    (int)strlen(info) > fc ? info + fc : "", 0xFF888888);
+    } else {
+        const bool top = g_overlay_menu.page == ISSD_MENU_PAGE_MAIN;
+        const char *keys = box_w >= 384
+            ? (top ? "UP/DN:Move  A:Select  <>:Change  ESC:Close" : "UP/DN:Move  A/<>:Change  ESC:Back")
+            : "UP/DN:Move A:Select ESC:Back";
+        draw_footer(fb, width, height, box_x, box_y, box_h, fc, row_hint(current), 0xFFB0B0B0,
+                    keys, 0xFF888888);
+    }
+}
 void issd_menu_render(uint32_t *fb, int width, int height) {
     if (!g_overlay_menu.is_open || !fb) return;
     if (g_overlay_menu.page == ISSD_MENU_PAGE_PASSWORD) {
@@ -1226,9 +1536,10 @@ void issd_menu_render(uint32_t *fb, int width, int height) {
     }
 
     /* 2. Menu Window Box (center) */
-    int box_w = (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN || g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) && width >= 400 ? 384 : 240;
+    const bool wide = page_is_wide(g_overlay_menu.page);
+    int box_w = wide && width >= 400 ? 384 : 240;
     menu_fit_height(height);
-    int box_h = height < 224 && (g_overlay_menu.page == ISSD_MENU_PAGE_MAIN || g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) ? height - 4 : 220;
+    int box_h = height < 224 && wide ? height - 4 : 220;
     int box_x = (width - box_w) / 2;
     int box_y = (height - box_h) / 2;
     if (box_x < 0) box_x = 0;
@@ -1277,126 +1588,7 @@ void issd_menu_render(uint32_t *fb, int width, int height) {
 
     if (g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS) { render_graphics(fb, width, height, box_x, box_y, box_h); return; }
 
-    /* 3. Title */
-    menu_keep_visible();
-    char title[48];
-    int last_row = g_overlay_menu.scroll + s_main_visible_rows;
-    if (last_row > MENU_TOTAL_ITEMS) last_row = MENU_TOTAL_ITEMS;
-    snprintf(title, sizeof title, "ISSD MENU [%d-%d/%d]", g_overlay_menu.scroll+1, last_row, MENU_TOTAL_ITEMS);
-    DrawString(fb, width, height, box_x + 14, box_y + 4, title, 0xFFFFD700);
-
-    /* Display Strings */
-
-
-    const char *aspect_str = (g_issd_config.aspect_ratio == ISSD_ASPECT_4_3)     ? "4:3 CRT" :
-                             (g_issd_config.aspect_ratio == ISSD_ASPECT_8_7)     ? "8:7 PIXEL" :
-                             (g_issd_config.aspect_ratio == ISSD_ASPECT_16_9)    ? "16:9 WIDE" :
-                             (g_issd_config.aspect_ratio == ISSD_ASPECT_16_10)   ? "16:10 PC" :
-                             (g_issd_config.aspect_ratio == ISSD_ASPECT_21_9)    ? "21:9 ULTRA" :
-                             (g_issd_config.aspect_ratio == ISSD_ASPECT_AUTHENTIC) ? "AUTHENTIC 320" :
-                             (g_issd_config.aspect_ratio == ISSD_ASPECT_FIT)       ? "FIT PIXEL PERFECT" : "INTEGER";
-
-    static const int res_multiple[] = {1,2,3,4,6,8};
-    int multiple = res_multiple[g_issd_config.internal_res];
-    char res_str[32];
-    snprintf(res_str, sizeof res_str, "%dX (%dx%d)", multiple,
-             s_native_width * multiple, s_native_height * multiple);
-
-    const char *filter_str = (g_issd_config.scaling_filter == ISSD_FILTER_NEAREST) ? "NEAREST (SHARP)" :
-                             (g_issd_config.scaling_filter == ISSD_FILTER_LINEAR)  ? "LINEAR (SMOOTH)" : g_issd_config.scaling_filter == ISSD_FILTER_SHARP ? "SHARP (INTEGER+LINEAR)" : "CRT SCANLINES";
-
-    char fps_str[24];
-    if (g_issd_config.target_fps > 0) {
-        snprintf(fps_str, sizeof(fps_str), "%d Hz", g_issd_config.target_fps);
-    } else {
-        snprintf(fps_str, sizeof(fps_str), "UNCAPPED");
-    }
-
-
-    char items[MENU_TOTAL_ITEMS][44];
-    snprintf(items[0], sizeof(items[0]), "Resume Match");
-    snprintf(items[MENU_ITEM_RESTART_MATCH], sizeof(items[0]), "Restart Match%s", issd_match_can_restart() ? "" : " (unavailable)");
-    snprintf(items[MENU_ITEM_BACK_MAIN], sizeof(items[0]), "Back to Main Menu%s", issd_match_can_back_main() ? "" : " (unavailable)");
-    snprintf(items[1], sizeof(items[1]), "Controls / Profiles...");
-    snprintf(items[2], sizeof(items[2]), "Mods...     <%s>", issd_menu_mods_label());
-    snprintf(items[3], sizeof(items[3]), "Aspect:     <%s>", aspect_str);
-    snprintf(items[4], sizeof(items[4]), "Widescreen: <%s>", g_issd_config.true_widescreen ? "ON (TRUE FOV)" : "OFF (4:3 NATIVE)");
-    snprintf(items[5], sizeof(items[5]), "%s <%s>",
-             g_issd_config.scaling_filter == ISSD_FILTER_SHARP ? "Sharp Min: " : "Internal:  ",
-             issd_menu_internal_res_applies() ? res_str : "CRT/SHARP ONLY");
-    snprintf(items[6], sizeof(items[6]), "Filter:     <%s>", filter_str);
-    snprintf(items[7], sizeof(items[7]), "Target FPS: <%s>", fps_str);
-    snprintf(items[8], sizeof(items[8]), "VSync:      <%s>", g_issd_config.vsync ? "ON" : "OFF");
-    refresh_slot_info();
-    snprintf(items[9], sizeof(items[9]), "Save State: <Slot %d>", g_overlay_menu.current_slot + 1);
-    snprintf(items[10], sizeof(items[10]), "Load State: <Slot %d%s>", g_overlay_menu.current_slot + 1, s_slot_available ? "" : " (---)");
-    snprintf(items[11], sizeof(items[11]), "Volume:     <%d%%>", g_issd_config.master_volume);
-    snprintf(items[12], sizeof(items[12]), "Engine: BASELINE (FIXED)");
-    snprintf(items[13], sizeof(items[13]), "Debug/JPN:  <%s>", g_issd_config.debug_unhooked_code ? "ENABLED" : "DISABLED");
-    snprintf(items[14], sizeof(items[14]), "HD Tiles:   <%s>", issd_menu_hd_pack_label());
-    refresh_continue_info();
-    snprintf(items[MENU_ITEM_CONTINUE], sizeof(items[MENU_ITEM_CONTINUE]),
-             "%s", s_continue_available ? "Continue Campaign" : "Continue: unavailable");
-    snprintf(items[MENU_ITEM_PASSWORD], sizeof(items[MENU_ITEM_PASSWORD]), "Cartridge Passwords...");
-    snprintf(items[MENU_ITEM_GAMEPLAY], sizeof(items[MENU_ITEM_GAMEPLAY]), "Gameplay Tweaks...");
-#ifdef ISSD_ANDROID
-    snprintf(items[MENU_ITEM_PICK_ROM], sizeof(items[MENU_ITEM_PICK_ROM]), "Choose ROM File...");
-    snprintf(items[MENU_ITEM_PICK_MODS_FOLDER], sizeof(items[MENU_ITEM_PICK_MODS_FOLDER]), "Choose Mods Folder...");
-#endif
-    snprintf(items[MENU_ITEM_GRAPHICS], sizeof(items[MENU_ITEM_GRAPHICS]), "Graphics / Readability...");
-    snprintf(items[MENU_ITEM_RESTART], sizeof(items[MENU_ITEM_RESTART]), "Save & Restart (applies mods)");
-#ifdef ISSD_ANDROID
-    snprintf(items[MENU_ITEM_QUIT], sizeof(items[MENU_ITEM_QUIT]), "Quit (last checkpoint kept)");
-#else
-    snprintf(items[MENU_ITEM_QUIT], sizeof(items[MENU_ITEM_QUIT]), "Quit to Desktop (checkpoint kept)");
-#endif
-
-    menu_keep_visible();
-    int start_y = box_y + 18;
-    int row_h = 12;
-    for (int i = g_overlay_menu.scroll; i < MENU_TOTAL_ITEMS && i < g_overlay_menu.scroll + s_main_visible_rows; i++) {
-        int item = main_item(i);
-        uint32_t color = (item == g_overlay_menu.current_item) ? 0xFF00FF66 : 0xFFE0E0E0;
-        int item_y = start_y + (i - g_overlay_menu.scroll) * row_h;
-        if (item == g_overlay_menu.current_item) {
-            DrawChar(fb, width, height, box_x + 4, item_y, '>', 0xFF00FF66);
-        }
-        char visible[44]; snprintf(visible, sizeof visible, "%s", items[item]);
-        int chars = (box_w - 20) / 8;
-        if (chars < (int)strlen(visible)) visible[chars] = 0;
-        DrawString(fb, width, height, box_x + 14, item_y, visible, color);
-    }
-
-    /* 4. Footer info / Status Message */
-    if (g_overlay_menu.status_timer > 0) {
-        g_overlay_menu.status_timer--;
-        char first[29], second[29];
-        snprintf(first, sizeof(first), "%.28s", g_overlay_menu.status_message);
-        size_t length = strlen(g_overlay_menu.status_message);
-        snprintf(second, sizeof(second), "%.28s", length > 28 ? g_overlay_menu.status_message + 28 : "");
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 22, first, 0xFFFFAA00);
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 11, second, 0xFFFFAA00);
-    } else if (g_overlay_menu.current_item == MENU_ITEM_CONTINUE && s_continue_available) {
-        char label[29];
-        const char *when = strrchr(s_continue_info, '(');
-        size_t label_len = when ? (size_t)(when - s_continue_info) : strlen(s_continue_info);
-        if (label_len > sizeof(label) - 1) label_len = sizeof(label) - 1;
-        memcpy(label, s_continue_info, label_len);
-        label[label_len] = 0;
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 22, label, 0xFFB0B0B0);
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 11,
-                   when ? when : "A: Continue campaign", 0xFF888888);
-    } else if (g_overlay_menu.current_item == MENU_ITEM_CONTINUE ||
-               g_overlay_menu.current_item == 9 || g_overlay_menu.current_item == 10) {
-        const char *info = g_overlay_menu.current_item == MENU_ITEM_CONTINUE ? s_continue_info : s_slot_info;
-        char first[29], second[29];
-        snprintf(first, sizeof(first), "%.28s", info);
-        snprintf(second, sizeof(second), "%.28s", strlen(info) > 28 ? info + 28 : "");
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 22, first, 0xFFB0B0B0);
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 11, second, 0xFF888888);
-    } else {
-        DrawString(fb, width, height, box_x + 8, box_y + box_h - 11, width >= 400 ? "UP/DN:Scroll A:Select <>:Change ESC:Back" : "UP/DN:Scroll A:Select ESC:Back", 0xFF888888);
-    }
+    render_list_page(fb, width, height, box_x, box_y, box_w, box_h);
 }
 
 /* Canvas and transform shared by rendering and hit testing. Legacy submenus
@@ -1420,7 +1612,7 @@ static void display_safe_rectangle(int width, int height, int *x, int *y, int *w
 static void display_geometry(int width, int height, int *cw, int *ch, int *scale, int *ox, int *oy) {
     int sx,sy,sw,sh;
     display_safe_rectangle(width,height,&sx,&sy,&sw,&sh);
-    *cw = g_overlay_menu.page == ISSD_MENU_PAGE_MAIN || g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS || g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS_PREVIEW ? 400 : 256;
+    *cw = page_is_wide(g_overlay_menu.page) ? 400 : 256;
     *ch = 224;
     if (sw < *cw) *cw = sw;
     if (sh < *ch) *ch = sh;
@@ -1561,6 +1753,138 @@ void issd_menu_render_notification_display(uint32_t *argb, int width, int height
             argb[(oy+y*scale+dy)*width+ox+x*scale+dx] = p;
     }
 }
+
+/* ------------------------------------------------------- FPS counter ----
+ *
+ * Counts what the player sees (frames handed to the display), what the game
+ * is doing (emulated frames) and how even the delivery is. Readings are
+ * published twice a second: often enough to follow a change, slow enough to
+ * read. Times arrive as SDL_GetPerformanceCounter() values from the host, so
+ * nothing here is platform specific. */
+#define FPS_WINDOW_SECONDS 0.5
+#define FPS_COLUMNS 20
+
+static struct {
+    uint64_t last_present;
+    unsigned intervals, sims;
+    double sum_seconds, max_seconds;      /* the window being collected */
+    double fps, sim_fps, avg_ms, max_ms;  /* the last published window */
+    bool have_sample;
+} s_fps;
+static unsigned s_fps_revision;
+
+bool issd_fps_overlay_visible(void) { return g_issd_config.show_fps; }
+
+void issd_fps_reset(void) {
+    memset(&s_fps, 0, sizeof s_fps);
+    s_fps_revision++;
+}
+
+void issd_fps_sim(void) { s_fps.sims++; }
+
+void issd_fps_present(uint64_t now, uint64_t ticks_per_second) {
+    if (!ticks_per_second) return;
+    if (s_fps.last_present && now >= s_fps.last_present) {
+        const double dt = (double)(now - s_fps.last_present) / (double)ticks_per_second;
+        s_fps.sum_seconds += dt;
+        if (dt > s_fps.max_seconds) s_fps.max_seconds = dt;
+        s_fps.intervals++;
+    }
+    s_fps.last_present = now;
+    if (s_fps.sum_seconds < FPS_WINDOW_SECONDS || !s_fps.intervals) return;
+
+    s_fps.fps = s_fps.intervals / s_fps.sum_seconds;
+    s_fps.sim_fps = s_fps.sims / s_fps.sum_seconds;
+    s_fps.avg_ms = s_fps.sum_seconds / s_fps.intervals * 1000.0;
+    s_fps.max_ms = s_fps.max_seconds * 1000.0;
+    s_fps.have_sample = true;
+    s_fps_revision++;
+    /* The next window starts here; last_present carries over so the
+     * interval that spans the boundary is not lost. */
+    s_fps.intervals = s_fps.sims = 0;
+    s_fps.sum_seconds = s_fps.max_seconds = 0.0;
+}
+
+unsigned issd_fps_revision(void) { return s_fps_revision; }
+
+int issd_fps_text(char lines[2][40]) {
+    lines[0][0] = lines[1][0] = 0;
+    if (!s_fps.have_sample) {
+        snprintf(lines[0], 40, "FPS --");
+        return 2;
+    }
+    if (s_fps.sim_fps < 0.5) snprintf(lines[0], 40, "%.0f FPS  GAME PAUSED", s_fps.fps);
+    else snprintf(lines[0], 40, "%.0f FPS  GAME %.0f", s_fps.fps, s_fps.sim_fps);
+    snprintf(lines[1], 40, "%.1f ms  MAX %.1f", s_fps.avg_ms, s_fps.max_ms);
+    return 2;
+}
+
+/* Text size follows the menu's rule (automatic, or the chosen overlay text
+ * scale) but starts a step smaller: this is a gauge, not something to read
+ * at length. */
+static int fps_scale(int output_h) {
+    int scale = g_issd_config.overlay_scale ? g_issd_config.overlay_scale : output_h / 400;
+    return scale < 1 ? 1 : scale;
+}
+
+bool issd_fps_overlay_layout(int output_w, int output_h, int *x, int *y, int *w, int *h, int *scale_out) {
+    if (!g_issd_config.show_fps || output_w <= 0 || output_h <= 0) return false;
+    int sx, sy, sw, sh;
+    display_safe_rectangle(output_w, output_h, &sx, &sy, &sw, &sh);
+    int scale = fps_scale(output_h);
+    /* Fixed size, so the panel does not jitter as digits change. */
+    while (scale > 1 && ((FPS_COLUMNS * 8 + 8) * scale > sw || (2 * 9 + 6) * scale > sh)) scale--;
+    int bw = (FPS_COLUMNS * 8 + 8) * scale;
+    int bh = (2 * 9 + 6) * scale;
+    if (bw > sw) bw = sw;
+    if (bh > sh) bh = sh;
+    int margin = 3 * scale;
+    if (margin > sw - bw) margin = sw - bw;
+    if (margin > sh - bh) margin = sh - bh;
+    if (margin < 0) margin = 0;
+    *x = sx + margin; *y = sy + margin; *w = bw; *h = bh; *scale_out = scale;
+    return true;
+}
+
+static void fps_draw_char(uint32_t *buf, int w, int h, int x, int y, int scale, char c, uint32_t colour) {
+    if (c < 32 || c > 126) c = ' ';
+    const uint8_t *glyph = g_issd_font8x8[c - 32];
+    for (int row = 0; row < 8; row++)
+        for (int col = 0; col < 8; col++) {
+            if (!(glyph[row] & (0x80 >> col))) continue;
+            for (int dy = 0; dy < scale; dy++) {
+                const int py = y + row * scale + dy;
+                if (py < 0 || py >= h) continue;
+                for (int dx = 0; dx < scale; dx++) {
+                    const int px = x + col * scale + dx;
+                    if (px >= 0 && px < w) buf[py * w + px] = colour;
+                }
+            }
+        }
+}
+
+void issd_fps_overlay_render(uint32_t *argb, int w, int h, int scale) {
+    if (!argb || w <= 0 || h <= 0 || scale < 1) return;
+    /* Translucent backing keeps the digits legible over any scene. */
+    for (int i = 0; i < w * h; i++) argb[i] = 0xB0000000;
+    char lines[2][40];
+    issd_fps_text(lines);
+    /* Green while the game keeps its 60, amber when it slips, red when it
+     * stumbles; a worst frame past two ticks turns the second line amber. */
+    uint32_t first = 0xFF66FF99, second = 0xFFE0E0E0;
+    if (s_fps.have_sample) {
+        if (s_fps.sim_fps >= 0.5 && s_fps.sim_fps < 40.0) first = 0xFFFF5555;
+        else if (s_fps.sim_fps >= 0.5 && s_fps.sim_fps < 55.0) first = 0xFFFFAA00;
+        if (s_fps.max_ms >= 34.0) second = 0xFFFFAA00;
+    }
+    for (int line = 0; line < 2; line++) {
+        const uint32_t colour = line == 0 ? first : second;
+        for (int i = 0; i < FPS_COLUMNS && lines[line][i]; i++)
+            fps_draw_char(argb, w, h, (4 + i * 8) * scale, (3 + line * 9) * scale, scale,
+                          lines[line][i], colour);
+    }
+}
+
 
 /* ------------------------------------------- stadium name plate ------ */
 

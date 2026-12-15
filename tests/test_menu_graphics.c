@@ -21,13 +21,13 @@ int main(void) {
     /* Pause actions are the first two rows beneath Resume, using the same
      * keyboard/controller navigation as every setting. Unavailable actions
      * stay paused and explain why instead of resetting the application. */
-    issd_menu_navigate_down(); assert(g_overlay_menu.current_item == 21);
+    issd_menu_navigate_down(); assert(issd_menu_current_row() == ISSD_ROW_RESTART_MATCH);
     issd_menu_confirm(); assert(issd_menu_is_open());
-    issd_menu_navigate_down(); assert(g_overlay_menu.current_item == 22);
+    issd_menu_navigate_down(); assert(issd_menu_current_row() == ISSD_ROW_BACK_TO_MAIN);
     issd_menu_confirm(); assert(issd_menu_is_open());
-    issd_menu_navigate_down(); assert(g_overlay_menu.current_item == 1);
+    issd_menu_navigate_down(); assert(issd_menu_current_row() == ISSD_ROW_CONTINUE);
     issd_menu_set_save_context_callback(prepare_context);
-    g_overlay_menu.current_item = 20;
+    issd_menu_focus_row(ISSD_ROW_OPEN_GRAPHICS);
     issd_menu_confirm();
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS);
     assert(prepared_contexts == 0);
@@ -47,7 +47,8 @@ int main(void) {
     issd_menu_navigate_left();assert(g_issd_config.widescreen_menus);
     g_overlay_menu.current_item=21;issd_menu_confirm();
     assert(g_overlay_menu.page==ISSD_MENU_PAGE_MAIN);
-    g_overlay_menu.current_item=20;issd_menu_confirm();
+    assert(issd_menu_current_row()==ISSD_ROW_OPEN_GRAPHICS);
+    issd_menu_confirm();
     assert(g_overlay_menu.page==ISSD_MENU_PAGE_GRAPHICS);
     g_issd_config.scaling_filter = ISSD_FILTER_SHARP;
     g_issd_config.internal_res = ISSD_RES_1X;
@@ -205,14 +206,19 @@ int main(void) {
     issd_menu_handle_display_click(ox+50+40*3,oy+(2+18+6*14)*3,1600,900);
     assert(g_overlay_menu.current_item == 6 && g_issd_config.color_boost != outline);
     issd_menu_set_safe_insets(0,0,0,0);
-    /* Back keeps its appended main row visible, and wrap clears scroll. */
-    issd_menu_cancel(); assert(g_overlay_menu.current_item == 20);
-    assert(g_overlay_menu.scroll == 8);
-    issd_menu_navigate_down(); assert(g_overlay_menu.current_item == 0 && g_overlay_menu.scroll == 0);
-    issd_menu_navigate_up(); assert(g_overlay_menu.current_item == 20 && g_overlay_menu.scroll == 8);
+    /* Back returns to the row that opened the page, and on a short display
+     * the top-level list scrolls to keep the cursor visible; wrapping clears
+     * the scroll again. */
+    issd_menu_cancel(); assert(issd_menu_current_row() == ISSD_ROW_OPEN_GRAPHICS);
     g_issd_config.overlay_scale = 1;
+    issd_menu_render_display(large,400,120);
+    for (int step = 0; step < 8; step++) issd_menu_navigate_up();
+    assert(issd_menu_current_row() == ISSD_ROW_RESUME);
+    issd_menu_navigate_up(); assert(issd_menu_current_row() == ISSD_ROW_QUIT && g_overlay_menu.scroll == 9);
+    issd_menu_navigate_down(); assert(issd_menu_current_row() == ISSD_ROW_RESUME && g_overlay_menu.scroll == 0);
+    issd_menu_focus_row(ISSD_ROW_OPEN_GRAPHICS);
     issd_menu_render_display(large,400,224);
-    issd_menu_handle_display_click(40,2+18+(22-8)*12,400,224);
+    issd_menu_handle_display_click(40,2+18+8*12,400,224);
     assert(g_overlay_menu.page == ISSD_MENU_PAGE_GRAPHICS);
     /* Short displays scroll graphics rows too; Back remains clickable. */
     issd_menu_render_display(large,400,120);

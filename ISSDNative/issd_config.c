@@ -102,6 +102,7 @@ void issd_config_init_defaults(IssdConfig *cfg) {
     cfg->window_height = 720;
     cfg->fullscreen = false;
     cfg->vsync = true;
+    cfg->show_fps = false;
     cfg->target_fps = 60;
     cfg->integer_scaling = false;
     cfg->scanlines = false;
@@ -369,6 +370,7 @@ static void apply_config_value(IssdConfig *cfg, const char *key, const char *val
     else if (strcmp(key, "window_height") == 0) cfg->window_height = ival;
     else if (strcmp(key, "fullscreen") == 0) cfg->fullscreen = (ival != 0);
     else if (strcmp(key, "vsync") == 0) cfg->vsync = (ival != 0);
+    else if (strcmp(key, "show_fps") == 0) cfg->show_fps = (ival != 0);
     else if (strcmp(key, "target_fps") == 0) cfg->target_fps = ival;
     else if (strcmp(key, "integer_scaling") == 0) cfg->integer_scaling = (ival != 0);
     else if (strcmp(key, "scanlines") == 0) cfg->scanlines = (ival != 0);
@@ -464,6 +466,7 @@ bool issd_config_save(const IssdConfig *cfg, const char *filepath) {
     fprintf(f, "window_height=%d\n", cfg->window_height);
     fprintf(f, "fullscreen=%d\n", cfg->fullscreen ? 1 : 0);
     fprintf(f, "vsync=%d\n", cfg->vsync ? 1 : 0);
+    fprintf(f, "show_fps=%d\n", cfg->show_fps ? 1 : 0);
     fprintf(f, "target_fps=%d\n", cfg->target_fps);
     fprintf(f, "integer_scaling=%d\n", cfg->integer_scaling ? 1 : 0);
     fprintf(f, "scanlines=%d\n", cfg->scanlines ? 1 : 0);

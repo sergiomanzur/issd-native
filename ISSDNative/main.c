@@ -2264,6 +2264,13 @@ static void ProcessInputEvent(const SDL_Event *ev) {
                                      (g_issd_config.scaling_filter == ISSD_FILTER_SHARP) ? "SHARP BILINEAR" : "CRT SCANLINES";
                 printf("[Video] Scaling Filter set to: %s\n", f_name);
                 return;
+            } else if (code == SDL_SCANCODE_F9) {
+                /* FPS counter, same setting as Display & Performance. */
+                g_issd_config.show_fps = !g_issd_config.show_fps;
+                issd_fps_reset();
+                issd_config_save(&g_issd_config, NULL);
+                printf("[Video] FPS counter %s\n", g_issd_config.show_fps ? "ON" : "OFF");
+                return;
             } else if (code == SDL_SCANCODE_F11) {
                 ToggleFullscreen();
                 return;
@@ -2281,10 +2288,8 @@ static void ProcessInputEvent(const SDL_Event *ev) {
                     issd_menu_notify(saved ? "State saved" : issd_save_error(), 180);
                 } else if (keys && (keys[SDL_SCANCODE_LCTRL] || keys[SDL_SCANCODE_RCTRL])) {
                     if (issd_save_is_legacy(slot)) {
-                        issd_menu_open();
-                        g_overlay_menu.current_item = 10; /* Load State */
-                        g_overlay_menu.current_slot = slot;
-                        issd_menu_confirm(); /* Present the explicit legacy warning. */
+                        /* Present the explicit legacy warning. */
+                        issd_menu_open_load_state(slot);
                     } else {
                         bool loaded = issd_load_from_slot(slot);
                         issd_menu_notify(loaded ? "State loaded" : issd_save_error(), 180);
@@ -2899,6 +2904,13 @@ int main(int argc, char **argv) {
     SDL_Texture *menu_texture = NULL;
     uint32_t *menu_pixels = NULL;
     int menu_width=0,menu_height=0;
+    /* The FPS counter is its own small texture, not part of the full-window
+     * menu overlay: it is rebuilt twice a second and costs a few hundred
+     * pixels, so showing it never adds a full-screen upload to each frame. */
+    SDL_Texture *fps_texture = NULL;
+    uint32_t *fps_pixels = NULL;
+    int fps_width=0,fps_height=0,fps_scale_drawn=0;
+    unsigned fps_revision_drawn=0;
     int applied_output=g_issd_config.output_resolution;
     bool applied_fullscreen=g_issd_config.fullscreen;
     int framebuffer_width=SNES_WIDTH+2*IssdWsExtraForAspect();
@@ -3084,8 +3096,9 @@ int main(int argc, char **argv) {
             if (texture) SDL_DestroyTexture(texture);
             if (source_texture) SDL_DestroyTexture(source_texture);
             if (menu_texture) SDL_DestroyTexture(menu_texture);
-            texture=source_texture=menu_texture=NULL;
-            cur_tex_w=cur_tex_h=source_width=source_height=menu_width=menu_height=0;
+            if (fps_texture) SDL_DestroyTexture(fps_texture);
+            texture=source_texture=menu_texture=fps_texture=NULL;
+            cur_tex_w=cur_tex_h=source_width=source_height=menu_width=menu_height=fps_width=fps_height=0;
             g_renderer_reset_pending=false;
             renderer_resets++;
         }
@@ -3415,6 +3428,7 @@ int main(int argc, char **argv) {
 
                 frame_count++;
                 frame_simulated = true;
+                issd_fps_sim();
 
                 /* Periodically save debug screenshots in headless mode */
                 if (g_headless && (frame_count % 120 == 0)) {
@@ -3580,6 +3594,38 @@ int main(int argc, char **argv) {
                         SDL_RenderCopy(renderer,menu_texture,NULL,NULL);
                     }
                 }
+                if (issd_fps_overlay_visible()) {
+                    int fx=0,fy=0,fw=0,fh=0,fs=1;
+                    if (issd_fps_overlay_layout(win_w,win_h,&fx,&fy,&fw,&fh,&fs)) {
+                        if (!fps_texture || fps_width!=fw || fps_height!=fh) {
+                            if (fps_texture) SDL_DestroyTexture(fps_texture);
+                            free(fps_pixels); fps_pixels=NULL; fps_texture=NULL;
+                            fps_width=fw; fps_height=fh;
+                            fps_pixels=malloc((size_t)fw*fh*sizeof(uint32_t));
+                            fps_texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
+                                SDL_TEXTUREACCESS_STREAMING,fw,fh);
+                            if (fps_texture) {
+                                SDL_SetTextureBlendMode(fps_texture,SDL_BLENDMODE_BLEND);
+#if SDL_VERSION_ATLEAST(2,0,12)
+                                SDL_SetTextureScaleMode(fps_texture,SDL_ScaleModeNearest);
+#endif
+                            }
+                            fps_revision_drawn=issd_fps_revision()-1; /* force a paint */
+                        }
+                        if (fps_texture && fps_pixels) {
+                            if (fps_revision_drawn!=issd_fps_revision() || fps_scale_drawn!=fs) {
+                                issd_fps_overlay_render(fps_pixels,fw,fh,fs);
+                                SDL_UpdateTexture(fps_texture,NULL,fps_pixels,fw*sizeof(uint32_t));
+                                fps_revision_drawn=issd_fps_revision(); fps_scale_drawn=fs;
+                            }
+                            SDL_Rect fps_dst={fx,fy,fw,fh};
+                            SDL_RenderCopy(renderer,fps_texture,NULL,&fps_dst);
+                        }
+                    }
+                } else if (fps_texture) {
+                    SDL_DestroyTexture(fps_texture); fps_texture=NULL;
+                    free(fps_pixels); fps_pixels=NULL; fps_width=fps_height=0;
+                }
                 uint64_t present_cpu_end = g_graphics_report_path ? SDL_GetPerformanceCounter() : 0;
 #ifdef ISSD_PS5
                 issd_ps5_present(g_window, renderer);
@@ -3587,6 +3633,7 @@ int main(int argc, char **argv) {
                 SDL_RenderPresent(renderer);
 #endif
                 last_present_time = SDL_GetPerformanceCounter();
+                issd_fps_present(last_present_time, perf_freq);
                 if (g_graphics_report_path) {
                     uint64_t elapsed=last_present_time-present_begin;
                     present_cpu_ticks+=present_cpu_end-present_begin;
@@ -3699,7 +3746,9 @@ int main(int argc, char **argv) {
         if (texture) SDL_DestroyTexture(texture);
         if (source_texture) SDL_DestroyTexture(source_texture);
         if (menu_texture) SDL_DestroyTexture(menu_texture);
+        if (fps_texture) SDL_DestroyTexture(fps_texture);
         free(menu_pixels);
+        free(fps_pixels);
         g_renderer=NULL;
         if (renderer) SDL_DestroyRenderer(renderer);
         if (g_window) SDL_DestroyWindow(g_window);
