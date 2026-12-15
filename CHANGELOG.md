@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.0-beta.3 - 2026-12-14
+
+- Fix intermittent full-speed stalls and audio crackle during title, match play
+  and corner kicks. Blocking SPC handshakes no longer permanently rebase the
+  guest-to-SPC clock, the PCM ring now absorbs whole sound-upload bursts, and
+  boot/reset queues are flushed while retaining the normal cushion.
+- Fix widescreen margin players blinking out for one animation frame when an
+  animation descriptor's first graphics row is longer than 0x100 bytes.
+- Anti-alias the Tactical Wide 67% camera field so shrunken pitch lines and
+  actors no longer break into nearest-neighbor pixel noise; HUD pixels stay
+  native and the 80% Tactical camera is unchanged.
+
 ## 0.8.0-beta.2 - 2026-12-14
 
 - Fix severe performance regression on Windows, SteamOS and Android: the
