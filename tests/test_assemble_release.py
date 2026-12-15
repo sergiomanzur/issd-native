@@ -46,3 +46,29 @@ def test_android_metadata_rejects_stale_name_or_upgrade_code_before_packaging(tm
         {'versionName':version,'versionCode':code,'outputFile':'app-release.apk'}]}))
     with pytest.raises(ValueError,match='Rebuild Android'):
         release.android_apk(tmp_path,'0.5.0-beta.4',10)
+
+
+def test_ps5_assets_are_named_for_the_release_and_refuse_cartridge_or_save_data(tmp_path,monkeypatch):
+    root=tmp_path/'repo'
+    (root/'docs/releases').mkdir(parents=True);(root/'ps5').mkdir()
+    (root/'docs/releases/v9.9.9-beta.1-ps5-experimental.md').write_text('notes')
+    (root/'ps5/THIRD_PARTY_NOTICES.md').write_text('notices')
+    monkeypatch.setattr(release,'ROOT',root)
+    dist=tmp_path/'dist';dist.mkdir()
+    (dist/'ISSDNative-PS5.pkg').write_bytes(b'pkg')
+    with zipfile.ZipFile(dist/'PPSA19820.zip','w') as title:
+        title.writestr('PPSA19820/eboot.bin',b'eboot')
+        title.writestr('PPSA19820/assets/aot_boot_deny.txt',b'deny')
+    packages,documents=release.ps5_assets(dist,'v9.9.9-beta.1')
+    assert set(packages)=={'ISSDNative-v9.9.9-beta.1-ps5-experimental-PPSA19820.zip',
+                           'ISSDNative-v9.9.9-beta.1-ps5-experimental.pkg'}
+    assert set(documents)=={'PS5-EXPERIMENTAL-README.md','THIRD_PARTY_NOTICES.md'}
+    assert all(path.is_file() for path in [*packages.values(),*documents.values()])
+    assert documents['PS5-EXPERIMENTAL-README.md'].read_text()=='notes'
+    with zipfile.ZipFile(dist/'PPSA19820.zip','a') as title:
+        title.writestr('PPSA19820/assets/rom/isss_deluxe.sfc',b'cartridge')
+    with pytest.raises(ValueError,match='cartridge or save data'):
+        release.ps5_assets(dist,'v9.9.9-beta.1')
+    (dist/'ISSDNative-PS5.pkg').unlink()
+    with pytest.raises(FileNotFoundError):
+        release.ps5_assets(dist,'v9.9.9-beta.1')

@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.8.0-beta.4 - 2026-12-15
 
 - Reorganise the F1 overlay. The top level now holds the match actions (Resume,
   Restart Match, Back to Main Menu, Continue, Save/Load State, Volume) and one
@@ -20,7 +20,8 @@
   safe area. Works on Windows, Linux, Android and PS5.
 - Cut sound-upload hitches at menu and music transitions (the longest burst
   frame dropped from about 84 ms to 23 ms) while keeping the SPC handshake
-  exact.
+  exact, and fix a sound command that could be lost when the SPC had not yet
+  read the previous value.
 
 ## 0.8.0-beta.3 - 2026-12-14
 

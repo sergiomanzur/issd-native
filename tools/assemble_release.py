@@ -110,7 +110,36 @@ def android_apk(android_build, version, version_code):
     return source
 
 
-def assemble(windows_build, linux_build, android_build, studio_exe, appimage=None):
+PS5_PRIVATE_SUFFIXES = ('.sfc', '.smc', '.srm', '.sav', '.state')
+
+
+def ps5_assets(ps5_dist, tag):
+    """Experimental PS5 package files named for this release.
+
+    Returns (checksummed packages, documentation). The title ZIP is refused if
+    it holds a cartridge image or save data: the retail ROM is only embedded
+    in packages a user builds for their own console.
+    """
+    ps5_dist = Path(ps5_dist)
+    zips = sorted(ps5_dist.glob('PPSA*.zip'))
+    package = ps5_dist/'ISSDNative-PS5.pkg'
+    if len(zips) != 1 or not package.is_file():
+        raise FileNotFoundError(f'Expected one PPSA*.zip and ISSDNative-PS5.pkg in {ps5_dist}')
+    with zipfile.ZipFile(zips[0]) as title:
+        if title.testzip() is not None:
+            raise ValueError(f'Corrupt PS5 title ZIP: {zips[0]}')
+        private = [name for name in title.namelist()
+                   if name.lower().endswith(PS5_PRIVATE_SUFFIXES)]
+        if private:
+            raise ValueError(f'PS5 title ZIP contains cartridge or save data: {private[:3]}')
+    packages = {f'ISSDNative-{tag}-ps5-experimental-{zips[0].stem}.zip': zips[0],
+                f'ISSDNative-{tag}-ps5-experimental.pkg': package}
+    documents = {'PS5-EXPERIMENTAL-README.md': ROOT/f'docs/releases/{tag}-ps5-experimental.md',
+                 'THIRD_PARTY_NOTICES.md': ROOT/'ps5/THIRD_PARTY_NOTICES.md'}
+    return packages, documents
+
+
+def assemble(windows_build, linux_build, android_build, studio_exe, appimage=None, ps5=None):
     version = (ROOT/'VERSION').read_text().strip()
     if not re.fullmatch(r'\d+\.\d+\.\d+-beta\.\d+', version):
         raise ValueError('Expected a beta version in VERSION')
@@ -127,7 +156,7 @@ def assemble(windows_build, linux_build, android_build, studio_exe, appimage=Non
               'licenses/LICENSE': ROOT/'LICENSE',
               'licenses/SNESRecomp.txt': ROOT/'deps/snesrecomp/LICENSE',
               'licenses/SDL2.txt': ROOT/'deps/SDL2/LICENSE.txt'}
-    documents = ('MATCHDAY_OPTIONS APPIMAGE UPSTREAM_ADAPTATIONS RELEASE_VALIDATION_0_6_0_BETA_1 RELEASE_VALIDATION_0_8_0_BETA_1 RELEASE_VALIDATION_0_8_0_BETA_2 RELEASE_VALIDATION_0_8_0_BETA_3 GAMEPLAY_TWEAKS LOCAL_MULTIPLAYER CAMPAIGN_SAVES CAMPAIGN_CARTRIDGE_FLOW '
+    documents = ('MATCHDAY_OPTIONS APPIMAGE UPSTREAM_ADAPTATIONS RELEASE_VALIDATION_0_6_0_BETA_1 RELEASE_VALIDATION_0_8_0_BETA_1 RELEASE_VALIDATION_0_8_0_BETA_2 RELEASE_VALIDATION_0_8_0_BETA_3 RELEASE_VALIDATION_0_8_0_BETA_4 GAMEPLAY_TWEAKS LOCAL_MULTIPLAYER CAMPAIGN_SAVES CAMPAIGN_CARTRIDGE_FLOW '
                  'PASSWORD_BRIDGE MODDING CONTROLS SUPPORTED_FEATURES ACCEPTANCE_TESTS '
                  'APPEARANCE_GUIDE '
                  'MATCH_SHORTCUTS ORIGINAL_BUG_FIXES GRAPHICS_SETTINGS GRAPHICS_MATCH_ACCEPTANCE '
@@ -199,6 +228,15 @@ def assemble(windows_build, linux_build, android_build, studio_exe, appimage=Non
         shutil.copy2(appimage, temporary_image)
         os.replace(temporary_image, image)
         assets.append(image)
+    if ps5 is not None:
+        packages, documents = ps5_assets(ps5, tag)
+        for name, source in {**packages, **documents}.items():
+            destination = output/name
+            temporary_file = destination.with_name(destination.name+'.tmp')
+            shutil.copy2(source, temporary_file)
+            os.replace(temporary_file, destination)
+            if name in packages:
+                assets.append(destination)
     checksums = output/'SHA256SUMS.txt'
     checksums.write_text(''.join(f'{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n'
                                  for path in assets), encoding='ascii')
@@ -215,9 +253,12 @@ def main():
     parser.add_argument('--android-build', type=Path, default=ROOT/'android/app/build/outputs/apk/release')
     parser.add_argument('--appimage', type=Path, default=ROOT/'dist/appimage/ISSDNative-x86_64.AppImage')
     parser.add_argument('--studio-exe', type=Path, default=ROOT/'tools/mod_studio/dist/ISSDModStudio.exe')
+    parser.add_argument('--ps5-dist', type=Path, default=None,
+                        help='ps5/dist folder holding PPSA*.zip and ISSDNative-PS5.pkg (ROM-free build)')
     options = parser.parse_args()
     assemble(options.windows_build.resolve(), options.linux_build.resolve(),
-             options.android_build.resolve(), options.studio_exe.resolve(), options.appimage.resolve())
+             options.android_build.resolve(), options.studio_exe.resolve(), options.appimage.resolve(),
+             options.ps5_dist.resolve() if options.ps5_dist else None)
 
 
 if __name__ == '__main__':
