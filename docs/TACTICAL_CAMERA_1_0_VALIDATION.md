@@ -145,3 +145,29 @@ and a final focused review confirmed the running-overlay order and subscreen
 sampling optimization. `git diff --check` passes. Remaining 1.0 release gates
 are the full human transition/campaign playthrough and physical Android runtime
 acceptance described above.
+
+## 0.8.0-beta.3 update: Tactical Wide anti-aliasing
+
+The 67% Tactical Wide camera samples the expanded world with a 1.5 source-pixel
+stride, so nearest-neighbor destination sampling dropped alternating source
+columns and rows and turned thin pitch lines and shrunken actors into visible
+pixel noise. `issd_camera_compose()` now applies a cheap 3x3 center-weighted
+softening pass (center weight 5, eight neighbours weight 1) to the Tactical
+Wide field only. Opaque HUD overlay pixels and native HUD sprite pieces are
+re-applied after the pass, and Classic and the 80% Tactical camera keep their
+exact original sampling. `tests/test_camera_world.c` verifies blended field
+neighbours, an exact-preserved HUD pixel, and unchanged 80% output.
+
+Current Windows live-match profiling (`ISSD_CAMERA_PROFILE=1`, same 700-frame
+input run, last 250 live frames after warm-up, dummy audio/video drivers):
+
+| Live mode | Median ms | p95 ms | Max ms |
+| --- | ---: | ---: | ---: |
+| Classic | 1.002 | 1.191 | 2.407 |
+| Tactical 80% | 4.935 | 5.659 | 9.086 |
+| Tactical Wide 67% (before filter) | 5.420 | 11.354 | 15.838 |
+| Tactical Wide 67% (with filter) | 5.897 | 6.667 | 8.146 |
+
+The filter adds roughly 0.5 ms to the median wide-frame composition cost while
+removing the worst nearest-neighbor aliasing; these are diagnostic costs rather
+than a 60 Hz device guarantee.

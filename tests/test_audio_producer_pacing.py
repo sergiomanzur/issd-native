@@ -1,4 +1,4 @@
-"""Realtime producers wait outside the consumer mutex and tolerate stalls."""
+"""Realtime producers wait only near ring exhaustion and tolerate stalls."""
 import subprocess
 from test_config_persistence import compile_c
 from test_snapshot_transactional import function, ROOT, RUNTIME
@@ -33,16 +33,18 @@ static void SDL_Delay(uint32_t ms) {
 '''
     checks = r'''
 int main(void) {
+  const uint32_t threshold = DSP_SAMPLE_RING - 4096;
   assert(!g_audio_producer_stalled && !g_audio_producer_stalled_read);
   machine.apu = &apu; apu.dsp = &dsp;
-  dsp.sampleWrite = 7000;
+  dsp.sampleWrite = threshold + 500;
   IssdWaitForAudioProducer(); /* Headless/paused has no active consumer. */
   assert(!delays && !locked);
   g_audio_producer_wait_enabled = true; consume = true;
   IssdWaitForAudioProducer();
-  assert(delays == 91 && dsp.sampleRead == 2912 && !locked);
-  assert(dsp.sampleWrite == 7000 && "pacing must never discard queued PCM");
+  assert(delays == 16 && dsp.sampleRead == 512 && !locked);
+  assert(dsp.sampleWrite == threshold + 500 && "pacing must never discard queued PCM");
   delays = 0; consume = false; dsp.sampleRead = 0;
+  dsp.sampleWrite = threshold + 100;
   ticks = UINT32_MAX - 100; /* SDL ticks wrap while a device is stalled. */
   IssdWaitForAudioProducer();
   assert(delays == 250 && !locked && dsp.sampleRead == 0);
@@ -50,7 +52,7 @@ int main(void) {
   assert(delays == 250 && "stalled transfers must not repeat the wait for each word");
   consume = true; dsp.sampleRead = 32;
   IssdWaitForAudioProducer();
-  assert(delays == 340 && dsp.sampleRead == 2912 && !locked);
+  assert(delays == 253 && dsp.sampleRead == 128 && !locked);
   return 0;
 }
 '''
@@ -58,6 +60,61 @@ int main(void) {
     source.write_text(prelude + function(dsp, "uint32_t dsp_available(") +
                       function(main, "static void IssdWaitForAudioProducer(") + checks)
     exe = tmp_path / "producer.exe"
+    compile_c(exe, ROOT, [source], [RUNTIME, RUNTIME / "snes"])
+    subprocess.run([str(exe)], check=True)
+
+
+def test_flush_retains_cushion_and_resets_render_state(tmp_path):
+    rtl = (RUNTIME / "common_rtl.c").read_text()
+    dsp = (RUNTIME / "snes/dsp.c").read_text()
+    prelude = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include "types.h"
+#include "snes/snes.h"
+static Snes machine;
+static Apu apu;
+static Dsp dsp;
+static Snes *g_snes = &machine;
+static unsigned locks, unlocks;
+static void RtlApuLock(void) { assert(locks == unlocks); locks++; }
+static void RtlApuUnlock(void) { assert(locks == unlocks + 1); unlocks++; }
+static double s_render_phase = 0.25;
+static int16 s_render_hold_l = 1, s_render_hold_r = 2;
+static int s_render_starved = 1, s_render_fade_pos = 3, s_render_fade_out_pos = 4;
+static int16 s_render_recovery_l = 5, s_render_recovery_r = 6;
+static double s_render_occ_ema = 99.0;
+'''
+    checks = r'''
+int main(void) {
+  machine.apu = &apu; apu.dsp = &dsp;
+  dsp.sampleRead = 100; dsp.sampleWrite = 10000; /* 9900 queued */
+  RtlAudioFlushOutput();
+  assert(locks == unlocks && locks == 1);
+  assert(dsp_available(&dsp) == 4096);
+  assert(dsp.sampleWrite == 10000 && dsp.sampleRead == 5904);
+  assert(s_render_phase == 0.0 && s_render_hold_l == 0 && s_render_hold_r == 0);
+  assert(s_render_starved == 0 && s_render_fade_pos == 0 && s_render_fade_out_pos == 0);
+  assert(s_render_recovery_l == 0 && s_render_recovery_r == 0);
+  assert(s_render_occ_ema < 0.0);
+  /* A short queue is preserved, not extended or discarded. */
+  dsp.sampleRead = 2000; dsp.sampleWrite = 3000;
+  RtlAudioFlushOutput();
+  assert(dsp.sampleRead == 2000 && dsp.sampleWrite == 3000);
+  assert(locks == unlocks && locks == 2);
+  /* An unavailable machine is a safe no-op without taking the APU lock. */
+  g_snes = 0;
+  RtlAudioFlushOutput();
+  assert(locks == unlocks && locks == 2);
+  return 0;
+}
+'''
+    source = tmp_path / "flush.c"
+    source.write_text(prelude + function(dsp, "uint32_t dsp_available(") +
+                      function(dsp, "uint32_t dsp_trimSamples(") +
+                      function(rtl, "void RtlAudioFlushOutput(") + checks)
+    exe = tmp_path / "flush.exe"
     compile_c(exe, ROOT, [source], [RUNTIME, RUNTIME / "snes"])
     subprocess.run([str(exe)], check=True)
 

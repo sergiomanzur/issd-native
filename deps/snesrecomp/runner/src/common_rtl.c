@@ -1318,7 +1318,8 @@ bool RtlApuWriteWaitEcho(CpuState *cpu, uint16 adr, uint16 val, bool wide) {
     if (observed == (wide ? val : (uint8_t)val)) {
       echoed = true;
       cpu->open_bus = wide ? (uint8_t)(observed >> 8) : (uint8_t)observed;
-      /* Allow SPC to retire post-echo acknowledge (e.g. MOV $F1, #$11 clearing port latches)
+      /* Allow SPC to retire post-echo acknowledge (e.g. MOV $F1, #$11
+       * clearing port latches) and the command's immediate side effect
        * before the guest CPU proceeds and writes the next command. */
       for (int settle = 0; settle < 64; settle++) {
         apu_cycle(g_snes->apu);
@@ -1875,6 +1876,24 @@ void RtlRenderAudio(int16 *audio_buffer, int samples, int channels) {
     g_audio_last_output_l = audio_buffer[(samples - 1) * 2];
     g_audio_last_output_r = audio_buffer[(samples - 1) * 2 + 1];
   }
+  RtlApuUnlock();
+}
+
+void RtlAudioFlushOutput(void) {
+  if (!g_snes || !g_snes->apu || !g_snes->apu->dsp) return;
+  RtlApuLock();
+  /* Keep a ~128 ms cushion from audio queued before a realtime consumer
+   * existed; discarding everything starves the first callbacks while the
+   * servo ramps, and keeping seconds of boot/reset PCM would add that much
+   * permanent latency. */
+  dsp_trimSamples(g_snes->apu->dsp, 4096);
+  s_render_phase = 0.0;
+  s_render_hold_l = s_render_hold_r = 0;
+  s_render_starved = 0;
+  s_render_fade_pos = 0;
+  s_render_fade_out_pos = 0;
+  s_render_recovery_l = s_render_recovery_r = 0;
+  s_render_occ_ema = -1.0;
   RtlApuUnlock();
 }
 

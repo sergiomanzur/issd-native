@@ -95,8 +95,9 @@ bool apu_schedulePortWrite(Apu* apu, uint8_t port, uint8_t val,
   uint64_t target = apu->portTargetAnchor +
                     (guest_cycle - apu->portGuestAnchor);
   if (target < apu->portClock) {
-    apu->portGuestAnchor = guest_cycle;
-    apu->portTargetAnchor = apu->portClock;
+    /* Do not rebase the guest->SPC anchor upward when the SPC is already
+     * ahead (e.g. blocking echo handshakes): keep the base schedule so the
+     * following regular sync catches up instead of making the jump permanent. */
     target = apu->portClock;
   }
   if (target < apu->portLastTarget)

@@ -286,6 +286,8 @@ void RtlSetAudioOutputRate(int freq);
 /* Optional host backpressure, invoked on the game thread outside the APU lock.
  * Hosts without an active realtime consumer leave this unset. */
 void RtlAudioSetProducerWait(void (*wait)(void));
+/* Discard PCM queued while no realtime consumer was active (boot/reset). */
+void RtlAudioFlushOutput(void);
 /* Notify the shared audio runner of host fast-forward state. Guest-frame SPC
  * synchronization is automatic inside RtlRunFrame; clients only supply the
  * presentation policy needed to discard stale PCM after fast-forward. */

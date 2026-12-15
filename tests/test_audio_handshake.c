@@ -78,6 +78,22 @@ int main(int argc, char **argv) {
     assert(apu->outPorts[1] == 0xF0);
     assert(apu->inPorts[1] == 0 && "do not resend an acknowledged command");
     assert(apu->portClock < 1024);
+  } else if (!strcmp(argv[1], "catch-up")) {
+    /* Blocking handshakes can advance the SPC past the current guest
+     * timestamp. A later scheduled port write must not rebase the
+     * guest->SPC mapping upward, which would make that surplus permanent
+     * instead of letting frame-boundary sync catch up over later frames. */
+    apu->portClock = 100;
+    assert(apu_schedulePortWrite(apu, 0, 0x11, 100));
+    assert(apu->portGuestAnchor == 100 && apu->portTargetAnchor == 100);
+    for (int i = 0; i < 900; i++) apu_cycle(apu);
+    assert(apu->portClock == 1000);
+    assert(apu_schedulePortWrite(apu, 0, 0x22, 150));
+    assert(apu->portGuestAnchor == 100 && apu->portTargetAnchor == 100);
+    assert(apu_runToGuestCycle(apu, 200, 1u << 20));
+    assert(apu->portClock >= 1000 && apu->portClock < 1010);
+    assert(apu_runToGuestCycle(apu, 2100, 1u << 20));
+    assert(apu->portClock >= 2100 && apu->portClock < 2110);
   } else {
     assert(!strcmp(argv[1], "word-echo") || !strcmp(argv[1], "cleared-word"));
     /* Preserve word acknowledgements and high-byte open bus semantics. */

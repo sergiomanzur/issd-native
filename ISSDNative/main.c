@@ -99,15 +99,18 @@ static uint32_t g_audio_producer_stalled_read;
 
 static void IssdWaitForAudioProducer(void) {
     if (!g_audio_producer_wait_enabled || !g_snes || !g_snes->apu) return;
-    /* Keep half the native FIFO free for a bounded SPC acknowledgement or
-     * sync burst. Wait on consumption, not on a second emulation clock. */
+    /* The 2-second DSP ring absorbs whole sample-upload bursts that the
+     * game executes inside one emulated frame; frame-boundary sync then
+     * pauses regular production while the consumer drains them. Keep only
+     * a safety margin free for the sync/echo acknowledgement work so a
+     * stalled device still cannot block a frame forever. */
     uint32_t start = SDL_GetTicks();
     for (;;) {
         RtlApuLock();
         uint32_t queued = dsp_available(g_snes->apu->dsp);
         uint32_t read = g_snes->apu->dsp->sampleRead;
         RtlApuUnlock();
-        if (queued < 4096) {
+        if (queued < DSP_SAMPLE_RING - 4096) {
             g_audio_producer_stalled = false;
             return;
         }
@@ -2854,6 +2857,7 @@ int main(int argc, char **argv) {
 
     /* Execute the SNES boot sequence from Reset vector ($80:8000) */
     IssdBootReset();
+    RtlAudioFlushOutput(); /* boot ran without a realtime audio consumer */
     issd_match_tick(g_frame_healthy); /* boot/title admission for persisted favorites */
 
     if (g_continue_requested && !issd_save_continue()) {
@@ -2977,6 +2981,10 @@ int main(int argc, char **argv) {
             g_audio_frames_per_block = (534 * obtained_spec.freq + 32040 / 2) / 32040;
             s_audio_block_avail = 0;
             s_audio_block_pos = 0;
+            /* Boot/reset runs before the device opens; discard its queued PCM
+             * so realtime playback starts at the present frame instead of
+             * carrying seconds of stale startup audio. */
+            RtlAudioFlushOutput();
             SDL_PauseAudioDevice(audio_dev, 0);
             printf("[Audio] SDL Audio Device opened (%d Hz, %d channels, %d samples, %d per block)\n",
                    obtained_spec.freq, obtained_spec.channels, obtained_spec.samples, g_audio_frames_per_block);
@@ -3111,6 +3119,7 @@ int main(int argc, char **argv) {
              * SRAM; campaign files and compatibility context stay untouched. */
             RtlReset(1);
             IssdBootReset();
+            RtlAudioFlushOutput();
             issd_campaign_reset();
             issd_match_reset_context();
             IssdResetMenuInput();
@@ -3147,6 +3156,7 @@ int main(int argc, char **argv) {
             issd_mod_result_summary(summary, sizeof(summary));
             issd_menu_notify(summary, 300);
             IssdBootReset();
+            RtlAudioFlushOutput();
             issd_campaign_reset();
             issd_match_reset_context();
             frame_count = 0;

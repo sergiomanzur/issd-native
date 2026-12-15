@@ -18,6 +18,7 @@ static size_t camera_extra_count;
 static IssdCameraView camera_view;
 static int camera_output_width,camera_output_height;
 static bool camera_prepared;
+static bool camera_wide_mode;
 static IssdCameraArtLookup camera_art_lookup;
 static uint32_t camera_art[CAMERA_MAX_WIDTH*CAMERA_MAX_HEIGHT];
 typedef struct { unsigned key; const uint32_t *pixels; int size; bool valid; } CameraArtTile;
@@ -216,6 +217,7 @@ bool issd_camera_prepare(Ppu *p,const uint8_t *ram,const uint8_t *rom,size_t siz
   if(width<=0 || width>504 || height!=224 || !issd_widescreen_pitch_layout(p,ram)) return false;
   camera_view=issd_camera_view(width,height,mode);
   camera_output_width=width;camera_output_height=height;
+  camera_wide_mode=(mode==ISSD_CAMERA_TACTICAL_WIDE);
   if(!issd_widescreen_camera_pieces(p,ram,rom,size,&camera_view,camera_pieces,
       CAMERA_MAX_PIECES,&camera_piece_count)) return false;
   camera_prepared=true;return true;
@@ -297,6 +299,42 @@ static void draw_hud_pieces(const Ppu *p,uint32_t *output,int width,int height) 
     }
   }
 }
+/* The 2/3 tactical zoom samples nearest-neighbor with a 1.5 source-pixel
+ * stride, dropping alternating columns and rows of pixel art and breaking
+ * thin pitch lines and small actor sprites into visible pixel noise. A cheap
+ * 3x3 center-weighted softening pass (center 5, eight neighbours 1, sum 13)
+ * on the field only restores smoother edges without touching native HUD
+ * pixels. camera_art is reused as scratch after the colour pass consumes it. */
+static void smooth_wide_field(uint32_t *output,int width,int height) {
+  uint32_t *src=camera_art;
+  memcpy(src,output,(size_t)width*height*sizeof *src);
+  for(int y=0;y<height;y++) {
+    int y0=y>0?y-1:0,y1=y+1<height?y+1:y;
+    for(int x=0;x<width;x++) {
+      if(y==0 || y==height-1 || x==0 || x==width-1) {
+        output[(size_t)y*width+x]=src[(size_t)y*width+x];
+        continue;
+      }
+      int x0=x-1,x1=x+1;
+      const uint32_t *r0=src+(size_t)y0*width;
+      const uint32_t *r1=src+(size_t)y*width;
+      const uint32_t *r2=src+(size_t)y1*width;
+      unsigned rr=0,gg=0,bb=0;
+      for(int dy=-1;dy<=1;dy++) {
+        const uint32_t *row=dy<0?r0:(dy>0?r2:r1);
+        for(int dx=-1;dx<=1;dx++) {
+          unsigned w=(dx==0 && dy==0)?5u:1u;
+          uint32_t c=row[dx<0?x0:(dx>0?x1:x)];
+          rr+=((c>>16)&0xffu)*w;
+          gg+=((c>>8)&0xffu)*w;
+          bb+=(c&0xffu)*w;
+        }
+      }
+      output[(size_t)y*width+x]=((rr/13u)<<16)|((gg/13u)<<8)|(bb/13u);
+    }
+  }
+}
+
 bool issd_camera_compose(const Ppu *p,const uint8_t *ram,uint32_t *output,
     const uint32_t *hud,int width,int height) {
   if(!camera_prepared || !output || !p || !ram || width<=0 || width>504 || height!=224) return false;
@@ -384,8 +422,13 @@ bool issd_camera_compose(const Ppu *p,const uint8_t *ram,uint32_t *output,
         for(int shift=0;shift<24;shift+=8) rgb|=(((art>>shift)&255)*brightness/15)<<shift;
         output[dest]=rgb;
       }
-      if(hud && (hud[dest]>>24)) output[dest]=hud[dest]&0xffffff;
+      if(hud && (hud[dest]>>24) && !camera_wide_mode) output[dest]=hud[dest]&0xffffff;
     }
+  }
+  if(camera_wide_mode) {
+    smooth_wide_field(output,width,height);
+    if(hud) for(size_t i=0;i<(size_t)width*height;i++)
+      if(hud[i]>>24) output[i]=hud[i]&0xffffff;
   }
   draw_hud_pieces(p,output,width,height);
   return true;

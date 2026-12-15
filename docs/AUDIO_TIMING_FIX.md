@@ -14,10 +14,25 @@ across the run), with one callback underflow.
 2. Startup waits expired before the original driver's 75-tick readiness delay.
    The wait budget now permits that real acknowledgement, avoiding the observed
    fabricated boot echo. A real-SPC regression catches false success.
-3. Uploads produced PCM faster than the device could consume it. Realtime port
-   writes now wait for FIFO room with the consumer mutex released. PCM is not
-   trimmed, replaced or hidden from the counters. The device callback continues
-   to consume only; it does not become an emulation clock.
+3. Blocking echo handshakes can advance the SPC past the current guest
+   timestamp, because the SPC must execute the command and retire its
+   acknowledge plus the required 64-cycle post-echo settle before the next
+   command is written. `apu_schedulePortWrite()` no longer rebases the
+   guest-to-SPC anchor upward when the SPC is already ahead. The surplus stays
+   on the base schedule and is absorbed by subsequent frame-boundary sync
+   instead of becoming a permanent SPC lead that fills the output ring and
+   stalls the game thread. Removing the 64-cycle settle breaks the retail voice
+   driver (`$0AA8` timeout), so it is retained.
+4. The DSP PCM ring now holds 65,536 native stereo pairs (about 2 seconds at
+   32 kHz), enough to absorb a complete sample-upload burst within one
+   emulated frame. The realtime producer wait is only a near-exhaustion safety
+   guard (`DSP_SAMPLE_RING - 4096`) with the consumer mutex released; the device
+   callback remains a consumer only and never invents SPC cycles.
+5. Boot and reset can run while no realtime consumer is active. The new
+   `RtlAudioFlushOutput()` discards stale queued PCM while retaining a
+   4,096-sample (about 128 ms) cushion and resetting host fade/servo state. It
+   runs after boot, before unpausing the audio device, and after both
+   restart/menu reset boot paths.
 
 Waiting is disabled for absent/paused consumers and fast-forward. A stalled
 device gets one bounded 250 ms wait; subsequent writes bypass waiting until
@@ -30,37 +45,27 @@ executables, Ghidra data and captures remain under ignored
 
 ## Measurements
 
-Two sequential device captures after producer pacing was integrated, with no
-campaign simulations running:
+Current 0.8.0-beta.3 build, Windows x64, default 48 kHz stereo audio device
+(playback muted or monitored), software dummy video so simulation runs at
+full speed:
 
-| Capture | Produced stereo pairs | Signal-bearing drops | Underflows |
-| --- | ---: | ---: | ---: |
-| Default profile, 1,200 frames | 916,903 | 0 | 0 |
-| Minimal profile, 3,600 frames | 2,226,724 | 0 | 0 |
+| Run | Frames | Wall time | Produced | Consumed | Signal-bearing drops | Underflows | SlowFrame / echo timeout |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Tactical Wide soak, auto-start | 2,500 | 42.63 s | 1,503,008 | 1,333,207 | 0 | 0 | 0 / 0 |
+| Tactical Wide live match, scripted inputs | 4,000 | 67.60 s | 2,288,213 | 2,119,255 | 0 | 0 | 0 / 0 |
 
-Full exit counters include 164,197 and 164,821 below-threshold drops respectively,
-mostly startup silence before the output device is available. These are retained
-in the diagnostics and are not represented as zero total drops.
+The final snapshots report 106,234 and 105,926 total ring-overflow drops
+respectively, unchanged during live match play after the startup boot queue;
+all occurred before `RtlAudioFlushOutput()` and are below the 256/32768
+signal-bearing threshold. The ring highwater is 65,536 from that startup phase;
+steady live occupancy stayed near the servo cushion (~1.6-2.1 k samples).
 
-The production device regression failed before pacing with 7,138 signal-bearing
-drops and passed after pacing. Regression coverage also includes clock monotonicity,
-real startup acknowledgements, cleared input latches, word echoes, PCM output,
-mutex release while waiting, tick wraparound, device stalls and turbo bypass.
-Focused checks passed **7 tests and 8 subtests**. The final-build production
-device regression passed in 33.67 seconds. Production executable SHA-256:
-`7ed1da9f07dd73062c38a172c389e85129255644c4faaac928cc98f0132b85fe`.
-The full project run (`python -m pytest tests -q`) completed in 2,316.99 seconds:
-**285 passed, 8 skipped, 8 subtests passed, and one failed**. The failure was
-`test_bugfix_context.py::test_bugfix_setting_refreshes_save_context`: its C
-harness still defined `issd_match_reset`, whereas the earlier match-control
-changes call `issd_match_reset_context`. Only that harness stub was renamed;
-gameplay behavior was not changed to satisfy the test. The corrected targeted
-test passed, and `python -m pytest tests --lf --last-failed-no-failures none -q`
-then passed the sole failed case in 2.98 seconds. The complete suite was not
-repeated after this isolated test-harness correction.
-
-Independent review found no remaining actionable correctness issue in the
-audio changes. The final executable hash above was verified after validation.
+The opt-in production device regression
+(`tests/test_audio_transfer_timing.py`, 1,200 frames, muted default device)
+passed in 21.04 s. Focused regressions covering handshake catch-up/no-rebase,
+producer near-exhaustion pacing, boot/restart flush cushion, guest timeline,
+PCM output continuity, widescreen descriptors and camera rendering passed
+**11 tests, 9 subtests**.
 
 Reproduce the muted hardware-device regression on an otherwise idle machine:
 
@@ -72,8 +77,8 @@ Remove-Item Env:ISSD_RUN_AUDIO_TIMING
 
 Normal `python -m pytest tests -q` skips this device-dependent check.
 
-These results resolve the reproduced transfer-loss case. They do not establish
-complete perceptual fidelity against an independent original-game audio capture.
-A single unusually long/unresponsive acknowledgement still has a bounded locked
-SPC execution window; the tested retail transfers do not exhibit signal loss in
-that window.
+These results resolve the reproduced transfer-loss and full-speed stall cases.
+They do not establish complete perceptual fidelity against an independent
+original-game audio capture. A single unusually long/unresponsive
+acknowledgement still has a bounded locked SPC execution window; the tested
+retail transfers do not exhibit signal loss in that window.

@@ -163,5 +163,35 @@ int main(void) {
   assert(!issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL_WIDE,398,224));
   word(0x70,0x14);ppu.bgmode=1;
   assert(!issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL,398,224));
+
+  /* Tactical Wide's 2/3 nearest sampling is softened to avoid broken pixel
+   * art, while HUD overlay pixels and the 80% camera stay untouched. */
+  fixture();ppu.inidisp=15;ppu.bgTileAdr=2;ppu.screenEnabled[0]=1;
+  memset(ram+0x1d000,1,0x1000);
+  for(int i=0;i<16;i++) word(0x18020+i*2,(((i/4)+(i%4))&1)?1:2);
+  memset(ppu.vram+0x2010,0,16*sizeof(uint16_t));
+  memset(ppu.vram+0x2020,0,16*sizeof(uint16_t));
+  for(int row=0;row<8;row++) { ppu.vram[0x2010+row]=0x00ff; ppu.vram[0x2020+row]=0xff00; }
+  ppu.cgram[1]=31; ppu.cgram[2]=31<<10;
+  word(0x13a0,0);word(0x13b0,0);ppu.hScroll[0]=ppu.vScroll[0]=0;
+  static uint32_t wide_hud[398*224];
+  memset(wide_hud,0,sizeof wide_hud);
+  wide_hud[20*398+40]=0xff00ff00;
+  assert(issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL_WIDE,398,224));
+  assert(issd_camera_compose(&ppu,ram,composed,wide_hud,398,224));
+  assert(composed[20*398+40]==0x00ff00);
+  int blended=0;
+  for(int i=0;i<120;i++) {
+    uint32_t c=composed[(30+i/20)*398+150+i%20];
+    if(c!=0 && c!=0xff0000 && c!=0x0000ff) blended++;
+  }
+  assert(blended>0);
+  assert(issd_camera_prepare(&ppu,ram,rom,sizeof rom,ISSD_CAMERA_TACTICAL,398,224));
+  assert(issd_camera_compose(&ppu,ram,composed,NULL,398,224));
+  for(int i=0;i<120;i++) {
+    uint32_t c=composed[(30+i/20)*398+150+i%20];
+    assert(c==0 || c==0xff0000 || c==0x0000ff);
+  }
+  issd_widescreen_end(&ppu);
   return 0;
 }

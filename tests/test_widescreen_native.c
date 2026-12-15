@@ -267,6 +267,66 @@ static void test_offscreen_player_graphics(void) {
   issd_widescreen_end(&ppu);
   assert(ppu.vram[0x7fe0]==0xabcd);
 
+  /* Real animation descriptors can have a first graphics row longer than
+   * 0x100 bytes (e.g. 288 bytes in a live player pose). The row occupies up
+   * to 0x100 VRAM words before the second row; rejecting it made margin
+   * players blink out for that animation frame. */
+  issd_widescreen_reset();
+  word(0x800, 0); word(0x802, 0x0060);
+  word(0x808, (uint16_t)-48); word(0x80c, 80);
+  word(0x814, 0xa400); word(0x81e, 1); word(0x830, 1);
+  rom[0x12400]=0x00; rom[0x12401]=0x90;
+  rom[0x12402]=0x00; rom[0x12403]=0x80; rom[0x12404]=0x96;
+  rom[0x41000]=1; rom[0x41003]=0; rom[0x41004]=0x10;
+  rom[0xb0000]=0x20; rom[0xb0001]=0x01; /* row 0: 288 bytes */
+  memset(rom+0xb0002, 0x12, 0x0120);
+  rom[0xb0122]=0x20; rom[0xb0123]=0x00;
+  memset(rom+0xb0124, 0x34, 0x0020);
+  ppu.vram[0x6600]=0xbeef; ppu.vram[0x668f]=0xbeef;
+  ppu.vram[0x6690]=0x7777; ppu.vram[0x6700]=0xcafe;
+  ppu.vram[0x670f]=0xcafe; ppu.vram[0x6710]=0x8888;
+  assert(issd_widescreen_begin(&ppu,ram,rom,sizeof(rom),71));
+  assert(ppu.vram[0x6600]==0x1212 && ppu.vram[0x668f]==0x1212);
+  assert(ppu.vram[0x6690]==0x7777);
+  assert(ppu.vram[0x6700]==0x3434 && ppu.vram[0x670f]==0x3434);
+  assert(ppu.vram[0x6710]==0x8888);
+  assert((ppu.oam[0]&255)==200 && (ppu.oam[0]>>8)==72);
+  issd_widescreen_end(&ppu);
+  assert(ppu.vram[0x6600]==0xbeef && ppu.vram[0x6700]==0xcafe);
+
+  /* Real descriptors also carry full 256-byte rows for both graphics rows
+   * (e.g. 0xA49D and 0xCCB4). Row 1 must keep its 0x100-byte allowance. */
+  issd_widescreen_reset();
+  word(0x800, 0); word(0x802, 0x0060);
+  word(0x808, (uint16_t)-48); word(0x80c, 80);
+  word(0x814, 0xa400); word(0x81e, 1); word(0x830, 1);
+  rom[0x12400]=0x00; rom[0x12401]=0x90;
+  rom[0x12402]=0x00; rom[0x12403]=0x80; rom[0x12404]=0x96;
+  memset(rom+0xb0000, 0, 0x220);
+  rom[0xb0000]=0x00; rom[0xb0001]=0x01; /* row 0: 256 bytes */
+  memset(rom+0xb0002, 0x12, 0x100);
+  rom[0xb0102]=0x00; rom[0xb0103]=0x01; /* row 1: 256 bytes */
+  memset(rom+0xb0104, 0x34, 0x100);
+  ppu.vram[0x6600]=0xbeef; ppu.vram[0x667f]=0xbeef;
+  ppu.vram[0x6680]=0x2222;
+  ppu.vram[0x6700]=0xcafe; ppu.vram[0x677f]=0xcafe;
+  ppu.vram[0x6780]=0x3333;
+  assert(issd_widescreen_begin(&ppu,ram,rom,sizeof(rom),71));
+  assert(ppu.vram[0x6600]==0x1212 && ppu.vram[0x667f]==0x1212);
+  assert(ppu.vram[0x6680]==0x2222);
+  assert(ppu.vram[0x6700]==0x3434 && ppu.vram[0x677f]==0x3434);
+  assert(ppu.vram[0x6780]==0x3333);
+  assert((ppu.oam[0]&255)==200 && (ppu.oam[0]>>8)==72);
+  issd_widescreen_end(&ppu);
+  assert(ppu.vram[0x6600]==0xbeef && ppu.vram[0x6700]==0xcafe);
+
+  /* Rebuild the original rejected-second-row fixture for the next case. */
+  rom[0x12402]=0x00; rom[0x12403]=0x80; rom[0x12404]=0x96;
+  memset(rom+0xb0000, 0, 0x140);
+  rom[0xb0000]=32; rom[0xb0022]=32;
+  memset(rom+0xb0002, 0x12, 32); memset(rom+0xb0024, 0x34, 32);
+  ppu.vram[0x6600]=0xbeef; ppu.vram[0x6700]=0xcafe;
+
   /* A rejected second row must neither partially upload nor draw stale tiles. */
   issd_widescreen_reset(); rom[0xb0023]=2;
   issd_widescreen_begin(&ppu,ram,rom,sizeof(rom),71);

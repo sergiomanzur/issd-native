@@ -439,11 +439,18 @@ static uint16_t prepare_player(Ppu *ppu, const uint8_t *ram, unsigned object,
   unsigned source = desc[2] | desc[3] << 8 | desc[4] << 16;
   const uint8_t *rows[2];
   unsigned lengths[2];
+  /* Row 0 precedes the second row at +0x100 VRAM words, so it can carry
+   * up to 0x200 bytes; row 1 starts at +0x100 and stays within the
+   * 0x180-word reservation, so its original 0x100-byte cap is correct.
+   * Real player descriptors use first rows longer than 0x100 bytes
+   * (e.g. 288/160), which a single 0x100 cap rejected, dropping valid
+   * animation frames for margin players. */
+  static const unsigned max_length[2] = { 0x200, 0x100 };
   for (unsigned row = 0; row < 2; row++) {
     const uint8_t *header = rom_span(rom, rom_size, source, 2);
     if (!header) return 0;
     lengths[row] = word(header, 0);
-    if (!lengths[row] || lengths[row] > 0x100 || (lengths[row] & 1)) return 0;
+    if (!lengths[row] || lengths[row] > max_length[row] || (lengths[row] & 1)) return 0;
     rows[row] = rom_span(rom, rom_size, source + 2, lengths[row]);
     if (!rows[row]) return 0;
     source += 2 + lengths[row];

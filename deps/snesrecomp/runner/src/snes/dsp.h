@@ -15,11 +15,13 @@ typedef struct Apu Apu;
 
 // Output-sample ring capacity (stereo pairs). Must be a power of two so
 // the monotonic write/read counters can index with a mask and survive
-// uint32 wraparound. 8192 samples ≈ 256 ms at 32 kHz — far larger than
-// any single-frame APU catch-up burst, while typical fill stays ~534
-// (one block), so playback latency is unchanged. See the sampleBuffer
-// comment in struct Dsp and the music-tick post-mortem in MMX ISSUES.md.
-#define DSP_SAMPLE_RING 8192
+// uint32 wraparound. 65536 samples - 2 seconds at 32 kHz - accommodates a
+// full blocking voice/sample upload burst in one emulated frame, which
+// drains while later frame-boundary sync pauses regular production.
+// Typical fill stays near the 4-block servo cushion, so normal latency is
+// unchanged. See the sampleBuffer comment in struct Dsp and the music-tick
+// post-mortem in MMX ISSUES.md.
+#define DSP_SAMPLE_RING 65536
 
 typedef struct DspChannel {
   // pitch
